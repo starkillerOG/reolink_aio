@@ -18,7 +18,7 @@ from ..exceptions import (
     ReolinkTimeoutError,
     UnexpectedDataError,
 )
-from .util import HEADER_MAGIC
+from .util import HEADER_MAGIC, HEADER_MAGIC_REV
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -297,10 +297,20 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
         else:
             _LOGGER.debug("Baichuan host %s: received unrequested message %s, dropping", self._host, err_mess)
 
+    @staticmethod
+    def _is_header(data: bytes) -> bool:
+        """Check if the data starts with a baichuan magic header"""
+        return data[0:4].hex() in (HEADER_MAGIC, HEADER_MAGIC_REV)
+
+    @staticmethod
+    def _is_header_start(data: bytes) -> bool:
+        """Check if the data is less than 4 bytes and could be the start of a baichuan magic header"""
+        return len(data) < 4 and (bytes.fromhex(HEADER_MAGIC).startswith(data) or bytes.fromhex(HEADER_MAGIC_REV).startswith(data))
+
     def bc_data_received(self, data: bytes) -> None:
         """New baichuan data received"""
         # parse received header
-        if data[0:4].hex() == HEADER_MAGIC:
+        if self._is_header(data):
             if self._data:
                 _LOGGER.debug("Baichuan host %s: received magic header while there is still data in the buffer, clearing old data", self._host)
             self._data = data
@@ -309,7 +319,7 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
             if self._data:
                 # was waiting on more data so append
                 self._data = self._data + data
-            elif len(data) < 4 and bytes.fromhex(HEADER_MAGIC).startswith(data):
+            elif self._is_header_start(data):
                 self._data = data
                 _LOGGER.debug("Baichuan host %s: received start of magic header but less then 4 bytes, waiting for the rest", self._host)
                 return
@@ -429,9 +439,9 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
         finally:
             # if multiple messages received, parse the next also
             if self._data:
-                if self._data[0:4].hex() == HEADER_MAGIC:
+                if self._is_header(self._data):
                     self.parse_bc_data()
-                elif len(self._data) < 4 and bytes.fromhex(HEADER_MAGIC).startswith(self._data):
+                elif self._is_header_start(self._data):
                     # do not clear self._data, wait for the rest of the data
                     _LOGGER.debug(
                         "Baichuan host %s: received start of magic header but less then 4 bytes, during parsing of multiple messages, waiting for the rest", self._host

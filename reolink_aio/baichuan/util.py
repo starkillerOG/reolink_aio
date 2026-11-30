@@ -13,6 +13,7 @@ from ..exceptions import InvalidParameterError
 
 DEFAULT_BC_PORT = 9000
 HEADER_MAGIC = "f0debc0a"
+HEADER_MAGIC_REV = "a0cbed0f"  # reversed magic, send by some cameras for the cmd_id 109 (snapshot) payload messages
 
 XML_KEY = [0x1F, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0xFF]
 UDP_KEY = [
