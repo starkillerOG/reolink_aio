@@ -297,7 +297,7 @@ class Host:
         self._enc_range: dict[int, list[dict]] = {}
         self._ptz_patrol_settings: dict[int, dict] = {}
         self._ptz_guard_settings: dict[int, dict] = {}
-        self._ptz_position: dict[int, dict] = {}
+        self._ptz_position: dict[int, dict[int | None, dict]] = {}  # channel -> sub_channel (None if no sub_channel) -> position
         self._ptz_3d_zoom_range: dict[int, dict] = {}
         self._email_settings: dict[int, dict] = {}
         self._ir_settings: dict[int, dict] = {}
@@ -4249,7 +4249,7 @@ class Host:
                     self._ptz_guard_settings[channel] = data["value"]["PtzGuard"]
 
                 elif data["cmd"] == "GetPtzCurPos":
-                    self._ptz_position[channel] = data["value"].get("PtzCurPos", {})
+                    self._ptz_position.setdefault(channel, {})[None] = data["value"].get("PtzCurPos", {})
 
                 elif data["cmd"] == "GetAiCfg":
                     self._auto_track_settings[channel] = data["value"]
@@ -4752,13 +4752,13 @@ class Host:
         ]
         await self.send_setting(body)
 
-    def ptz_pan_position(self, channel: int) -> int | None:
+    def ptz_pan_position(self, channel: int, sub_channel: int | None = None) -> int | None:
         """pan position"""
-        return self._ptz_position.get(channel, {}).get("Ppos")
+        return self._ptz_position.get(channel, {}).get(sub_channel, {}).get("Ppos")
 
-    def ptz_tilt_position(self, channel: int) -> int | None:
+    def ptz_tilt_position(self, channel: int, sub_channel: int | None = None) -> int | None:
         """tilt position"""
-        return self._ptz_position.get(channel, {}).get("Tpos")
+        return self._ptz_position.get(channel, {}).get(sub_channel, {}).get("Tpos")
 
     def ptz_guard_enabled(self, channel: int) -> bool:
         if channel not in self._ptz_guard_settings:

@@ -824,13 +824,13 @@ class Baichuan:
             "https://support.reolink.com/articles/61043321354265-Introduction-to-Reolink-Local-Device-and-Account-Device/"
         )
 
-    async def _send_and_parse(self, cmd_id: int, channel: int | None = None) -> None:
+    async def _send_and_parse(self, cmd_id: int, channel: int | None = None, sub_channel: int | None = None) -> None:
         """Send the command and parse the response"""
-        rec_body = await self.send(cmd_id=cmd_id, channel=channel)
+        rec_body = await self.send(cmd_id=cmd_id, channel=channel, sub_channel=sub_channel)
         mess_id = channel + 1 if channel is not None else None
-        self._parse_xml(cmd_id, rec_body, mess_id=mess_id)
+        self._parse_xml(cmd_id, rec_body, mess_id=mess_id, sub_channel=sub_channel)
 
-    def _parse_xml(self, cmd_id: int, xml: str, mess_id: int | None = None) -> None:
+    def _parse_xml(self, cmd_id: int, xml: str, mess_id: int | None = None, sub_channel: int | None = None) -> None:
         """parce received xml"""
         root = XML.fromstring(xml)
 
@@ -1301,7 +1301,7 @@ class Baichuan:
             channel = mess_id % 256 - 1
             channels.add(channel)
             ptz_position = get_keys_from_xml(root, {"pPos": ("Ppos", int), "tPos": ("Tpos", int)})
-            self.http_api._ptz_position.setdefault(channel, {}).update(ptz_position)
+            self.http_api._ptz_position.setdefault(channel, {}).setdefault(sub_channel, {}).update(ptz_position)
 
         elif cmd_id == 464:  # network link type wire/wifi
             # get_value_from_xml(root, "net_type")
@@ -1322,7 +1322,9 @@ class Baichuan:
             state = get_value_from_xml(root, "ptzRunning", int)
             if state is not None:
                 self._ptz_running[channel] = state == 1
-                self._loop.create_task(self._send_and_parse(433, channel))  # fetch PTZ pos
+                for sub_ch in self.http_api.sub_channels(channel):
+                    if self.supported(channel, "ptz_position", sub_ch):
+                        self._loop.create_task(self._send_and_parse(433, channel, sub_ch))  # fetch PTZ pos
                 self._loop.create_task(self._send_and_parse(294, channel))  # fetch ZoomFocus
 
         elif cmd_id == 549:  # forgotten item
@@ -2216,9 +2218,9 @@ class Baichuan:
                 max_zoom = self.http_api._zoom_focus_settings.get(channel, {}).get("zoom", {}).get("max")
                 if min_zoom is not None and max_zoom is not None:
                     self._add_capability("zoom", channel)
-            if self.supported(channel, "pan_tilt"):
-                coroutines.append(("ptz_position", channel, self.get_ptz_position(channel)))
             for sub_channel in self.http_api.sub_channels(channel):
+                if self.supported(channel, "pan_tilt", sub_channel):
+                    coroutines.append(("ptz_position", channel, self.get_ptz_position(channel, sub_channel)))
                 if sub_channel is not None and self.supported(channel, "ptz_preset_basic", sub_channel):
                     coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
 
@@ -2444,12 +2446,13 @@ class Baichuan:
                         if result.get("smartTrackModeAbility", 0).bit_count() > 1:
                             self._add_capability("auto_track_method", channel)
                 elif cmd_id == "ptz_position":
-                    if self.http_api.ptz_pan_position(channel) is not None:
-                        self._add_capability("ptz_position", channel)
-                        self._add_capability("ptz_pan_position", channel)
-                    if self.http_api.ptz_tilt_position(channel) is not None:
-                        self._add_capability("ptz_position", channel)
-                        self._add_capability("ptz_tilt_position", channel)
+                    for sub_channel in self.http_api.sub_channels(channel):
+                        if self.http_api.ptz_pan_position(channel, sub_channel) is not None:
+                            self._add_capability("ptz_position", channel, sub_channel)
+                            self._add_capability("ptz_pan_position", channel, sub_channel)
+                        if self.http_api.ptz_tilt_position(channel, sub_channel) is not None:
+                            self._add_capability("ptz_position", channel, sub_channel)
+                            self._add_capability("ptz_tilt_position", channel, sub_channel)
                 elif cmd_id == "ptz_preset":
                     for sub_channel in self.http_api.sub_channels(channel):
                         if sub_channel is not None and self.http_api.ptz_presets(channel, sub_channel):
@@ -2651,8 +2654,9 @@ class Baichuan:
             if self.supported(channel, "work_mode_powered") and inc_cmd("771", channel):
                 coroutines.append(self._send_and_parse(771, channel))
 
-            if self.supported(channel, "ptz_position") and inc_cmd("GetPtzCurPos", channel):
-                coroutines.append(self.get_ptz_position(channel))
+            for sub_channel in self.http_api.sub_channels(channel):
+                if self.supported(channel, "ptz_position", sub_channel) and inc_cmd("GetPtzCurPos", channel):
+                    coroutines.append(self.get_ptz_position(channel, sub_channel))
 
             if self.http_api.supported(channel, "ptz_patrol") and inc_cmd("64", channel):
                 coroutines.append(self.get_ptz_patrol(channel))
@@ -3084,9 +3088,9 @@ class Baichuan:
             self.http_api._wifi_signal[channel] = int(value)
 
     @http_cmd("GetPtzCurPos")
-    async def get_ptz_position(self, channel: int) -> None:
+    async def get_ptz_position(self, channel: int, sub_channel: int | None = None) -> None:
         """Get the current PTZ position"""
-        await self._send_and_parse(433, channel)
+        await self._send_and_parse(433, channel, sub_channel)
 
     @http_cmd("GetZoomFocus")
     async def get_zoom_focus(self, channel: int) -> None:
