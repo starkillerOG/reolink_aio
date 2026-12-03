@@ -260,7 +260,7 @@ class Host:
 
         ##############################################################################
         # Presets
-        self._ptz_presets: dict[int, dict] = {}
+        self._ptz_presets: dict[int, dict[int | None, dict[str, int]]] = {}  # channel -> sub_channel (None if no sub_channel) -> name -> id
         self._ptz_patrols: dict[int, dict] = {}
 
         ##############################################################################
@@ -1832,9 +1832,9 @@ class Host:
                     if warnings:
                         _LOGGER.debug("Camera %s reported to support zoom, but zoom range not available", self.camera_name(channel))
 
-            if len(self._ptz_presets.get(channel, {})) > 0:
+            if self.ptz_presets(channel):
                 self._add_capability_once("ptz_presets", channel)
-            if len(self._ptz_patrols.get(channel, {})) > 0:
+            if self.ptz_patrols(channel):
                 self._add_capability_once("ptz_patrol", channel)
 
             if self.is_nvr and self.api_version("supportAutoTrackStream", channel) > 0:
@@ -4228,12 +4228,13 @@ class Host:
                     self._manual_record_settings[channel] = data["value"]["Rec"]
 
                 elif data["cmd"] == "GetPtzPreset":
-                    self._ptz_presets[channel] = {}
+                    presets: dict[str, int] = {}
                     for preset in data["value"]["PtzPreset"]:
                         if int(preset["enable"]) == 1:
                             preset_name = preset["name"]
                             preset_id = int(preset["id"])
-                            self._ptz_presets[channel][preset_name] = preset_id
+                            presets[preset_name] = preset_id
+                    self._ptz_presets.setdefault(channel, {})[None] = presets
 
                 elif data["cmd"] == "GetPtzPatrol":
                     self._ptz_patrol_settings[channel] = data["value"]
@@ -4679,11 +4680,8 @@ class Host:
 
         await self.send_setting(body)
 
-    def ptz_presets(self, channel: int) -> dict:
-        if channel not in self._ptz_presets:
-            return {}
-
-        return self._ptz_presets[channel]
+    def ptz_presets(self, channel: int, sub_channel: int | None = None) -> dict:
+        return self._ptz_presets.get(channel, {}).get(sub_channel, {})
 
     def ptz_patrols(self, channel: int) -> dict:
         if channel not in self._ptz_patrols:
@@ -4724,9 +4722,10 @@ class Host:
         if preset is not None:
             command = "ToPos"
             if isinstance(preset, str):
-                if preset not in self.ptz_presets(channel):
-                    raise InvalidParameterError(f"set_ptz_command: preset '{preset}' not in available presets {list(self.ptz_presets(channel).keys())}")
-                preset = self.ptz_presets(channel)[preset]
+                presets = self.ptz_presets(channel, sub_channel)
+                if preset not in presets:
+                    raise InvalidParameterError(f"set_ptz_command: preset '{preset}' not in available presets {list(presets.keys())}")
+                preset = presets[preset]
             if not isinstance(preset, int):
                 raise InvalidParameterError(f"set_ptz_command: preset {preset} is not integer")
 

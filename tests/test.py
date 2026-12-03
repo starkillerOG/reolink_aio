@@ -120,7 +120,7 @@ class TestGetData(aiounittest.AsyncTestCase):
         assert self._loop.run_until_complete(self._host_device.get_motion_state(0)) is not None
 
         self._host_device._ptz_support[0] = True
-        self._host_device._ptz_presets[0]["test"] = 123
+        self._host_device._ptz_presets[0][None]["test"] = 123
 
         assert (
             self._loop.run_until_complete(self._host_device.get_switchable_capabilities(0))

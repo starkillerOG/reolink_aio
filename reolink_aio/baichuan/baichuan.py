@@ -2218,6 +2218,9 @@ class Baichuan:
                     self._add_capability("zoom", channel)
             if self.supported(channel, "pan_tilt"):
                 coroutines.append(("ptz_position", channel, self.get_ptz_position(channel)))
+            for sub_channel in self.http_api.sub_channels(channel):
+                if sub_channel is not None and self.supported(channel, "ptz_preset_basic", sub_channel):
+                    coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
 
         # Channel capabilities
         for channel in self.http_api._channels:
@@ -2447,6 +2450,10 @@ class Baichuan:
                     if self.http_api.ptz_tilt_position(channel) is not None:
                         self._add_capability("ptz_position", channel)
                         self._add_capability("ptz_tilt_position", channel)
+                elif cmd_id == "ptz_preset":
+                    for sub_channel in self.http_api.sub_channels(channel):
+                        if sub_channel is not None and self.http_api.ptz_presets(channel, sub_channel):
+                            self._add_capability("ptz_presets", channel, sub_channel)
                 elif cmd_id == "GetAudioCfg":
                     self._add_capability("volume", channel)
                     if self.api_version("doorbellVersion", channel) > 0 and "visitorLoudspeaker" in self.http_api._audio_settings.get(channel, {}):
@@ -3099,14 +3106,17 @@ class Baichuan:
         await self.send(cmd_id=295, channel=channel, body=xml)
 
     @http_cmd("GetPtzPreset")
-    async def get_ptz_preset(self, channel: int) -> None:
+    async def get_ptz_preset(self, channel: int, sub_channel: int | None = None) -> None:
         """Get the PTZ preset list"""
-        mess = await self.send(cmd_id=190, channel=channel)
+        mess = await self.send(cmd_id=190, channel=channel, sub_channel=sub_channel)
         root = XML.fromstring(mess)
+        presets: dict[str, int] = {}
         for preset in root.findall(".//preset"):
             data = get_keys_from_xml(preset, {"id": ("id", int), "name": ("name", str)})
             if "name" in data and "id" in data:
-                self.http_api._ptz_presets.setdefault(channel, {})[data["name"]] = data["id"]
+                presets[data["name"]] = data["id"]
+
+        self.http_api._ptz_presets.setdefault(channel, {})[sub_channel] = presets
 
     @http_cmd("GetPtzGuard")
     async def get_ptz_guard(self, channel: int, sub_channel: int | None = None) -> None:
@@ -3174,7 +3184,7 @@ class Baichuan:
         if (id_val := kwargs.get("id")) is not None:
             if op == "ToPos":  # preset
                 xml = xmls.PtzPreset.format(channel=channel, preset_id=id_val)
-                await self.send(cmd_id=19, channel=channel, body=xml)
+                await self.send(cmd_id=19, channel=channel, sub_channel=sub_channel, body=xml)
                 return
             raise NotSupportedError("PTZ patrol not yet supported")
 
