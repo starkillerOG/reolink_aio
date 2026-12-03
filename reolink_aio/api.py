@@ -261,7 +261,7 @@ class Host:
         ##############################################################################
         # Presets
         self._ptz_presets: dict[int, dict[int | None, dict[str, int]]] = {}  # channel -> sub_channel (None if no sub_channel) -> name -> id
-        self._ptz_patrols: dict[int, dict] = {}
+        self._ptz_patrols: dict[int, dict[int | None, dict[str, int]]] = {}  # channel -> sub_channel (None if no sub_channel) -> name -> id
 
         ##############################################################################
         # Saved info response-blocks
@@ -4238,12 +4238,13 @@ class Host:
 
                 elif data["cmd"] == "GetPtzPatrol":
                     self._ptz_patrol_settings[channel] = data["value"]
-                    self._ptz_patrols[channel] = {}
+                    patrols: dict[str, int] = {}
                     for patrol in data["value"]["PtzPatrol"]:
                         if int(patrol["enable"]) == 1:
                             patrol_name = patrol.get("name", f"patrol {patrol['id']}")
                             patrol_id = int(patrol["id"])
-                            self._ptz_patrols[channel][patrol_name] = patrol_id
+                            patrols[patrol_name] = patrol_id
+                    self._ptz_patrols.setdefault(channel, {})[None] = patrols
 
                 elif data["cmd"] == "GetPtzGuard":
                     self._ptz_guard_settings[channel] = data["value"]["PtzGuard"]
@@ -4683,26 +4684,23 @@ class Host:
     def ptz_presets(self, channel: int, sub_channel: int | None = None) -> dict:
         return self._ptz_presets.get(channel, {}).get(sub_channel, {})
 
-    def ptz_patrols(self, channel: int) -> dict:
-        if channel not in self._ptz_patrols:
-            return {}
+    def ptz_patrols(self, channel: int, sub_channel: int | None = None) -> dict:
+        return self._ptz_patrols.get(channel, {}).get(sub_channel, {})
 
-        return self._ptz_patrols[channel]
-
-    async def ctrl_ptz_patrol(self, channel: int, value: bool) -> None:
+    async def ctrl_ptz_patrol(self, channel: int, value: bool, sub_channel: int | None = None) -> None:
         """Start/Stop PTZ patrol."""
-        if not self.supported(channel, "ptz_patrol"):
+        if not self.supported(channel, "ptz_patrol", sub_channel):
             raise NotSupportedError(f"ctrl_ptz_patrol: ptz patrol on camera {self.camera_name(channel)} is not available")
 
-        patrol = list(self.ptz_patrols(channel).values())[0]
+        patrol = list(self.ptz_patrols(channel, sub_channel).values())[0]
         if value:
             cmd = "StartPatrol"
         else:
             cmd = "StopPatrol"
 
-        await self.set_ptz_command(channel, command=cmd, patrol=patrol)
+        await self.set_ptz_command(channel, sub_channel, command=cmd, patrol=patrol)
         await asyncio.sleep(1)
-        await self.baichuan.get_ptz_patrol(channel)
+        await self.baichuan.get_ptz_patrol(channel, sub_channel)
 
     async def set_ptz_command(
         self, channel: int, sub_channel: int | None = None, command: str | None = None, preset: int | str | None = None, speed: int | None = None, patrol: int | None = None

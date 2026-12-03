@@ -218,7 +218,7 @@ class Baichuan:
         self._work_mode_powered_list: dict[int, list[str]] = {}
         self._ptz_running: dict[int, bool] = {}
         self._ptz_position: dict[int, dict[str, str]] = {}
-        self._ptz_patrol_cruising: dict[int, bool | None] = {}
+        self._ptz_patrol_cruising: dict[int, dict[int | None, bool | None]] = {}  # channel -> sub_channel (None if no sub_channel) -> cruising
         self._privacy_mode: dict[int, bool] = {}
         self._ai_detect: dict[int, dict[str, dict[int, dict[str, Any]]]] = {}
         self._tamper_states: dict[int, bool] = {}
@@ -2230,11 +2230,13 @@ class Baichuan:
                 max_zoom = self.http_api._zoom_focus_settings.get(channel, {}).get("zoom", {}).get("max")
                 if min_zoom is not None and max_zoom is not None:
                     self._add_capability("zoom", channel)
+
             for sub_channel in self.http_api.sub_channels(channel):
                 if self.supported(channel, "pan_tilt", sub_channel):
                     coroutines.append(("ptz_position", channel, self.get_ptz_position(channel, sub_channel)))
                 if sub_channel is not None and self.supported(channel, "ptz_preset_basic", sub_channel):
                     coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
+                    coroutines.append(("ptz_patrol", channel, self.get_ptz_patrol(channel, sub_channel)))
 
         # Channel capabilities
         for channel in self.http_api._channels:
@@ -2469,6 +2471,10 @@ class Baichuan:
                     for sub_channel in self.http_api.sub_channels(channel):
                         if sub_channel is not None and self.http_api.ptz_presets(channel, sub_channel):
                             self._add_capability("ptz_presets", channel, sub_channel)
+                elif cmd_id == "ptz_patrol":
+                    for sub_channel in self.http_api.sub_channels(channel):
+                        if sub_channel is not None and self.http_api.ptz_patrols(channel, sub_channel):
+                            self._add_capability("ptz_patrol", channel, sub_channel)
                 elif cmd_id == "GetAudioCfg":
                     self._add_capability("volume", channel)
                     if self.api_version("doorbellVersion", channel) > 0 and "visitorLoudspeaker" in self.http_api._audio_settings.get(channel, {}):
@@ -2669,9 +2675,8 @@ class Baichuan:
             for sub_channel in self.http_api.sub_channels(channel):
                 if self.supported(channel, "ptz_position", sub_channel) and inc_cmd("GetPtzCurPos", channel):
                     coroutines.append(self.get_ptz_position(channel, sub_channel))
-
-            if self.http_api.supported(channel, "ptz_patrol") and inc_cmd("64", channel):
-                coroutines.append(self.get_ptz_patrol(channel))
+                if self.http_api.supported(channel, "ptz_patrol", sub_channel) and inc_cmd("64", channel):
+                    coroutines.append(self.get_ptz_patrol(channel, sub_channel))
 
             if self.supported(channel, "pre_record") and inc_cmd("594", channel):
                 coroutines.append(self.get_pre_recording(channel))
@@ -3161,14 +3166,19 @@ class Baichuan:
         xml = xmls.PtzGuard.format(channel=channel, enable=enable, cmd_str=cmd_str, timeout=timeout, set_pos=set_pos)
         await self.send(cmd_id=331, channel=channel, sub_channel=sub_channel, body=xml)
 
-    async def get_ptz_patrol(self, channel: int) -> None:
+    async def get_ptz_patrol(self, channel: int, sub_channel: int | None = None) -> None:
         """Get the PTZ patrol info"""
-        mess = await self.send(cmd_id=64, channel=channel)
+        mess = await self.send(cmd_id=64, channel=channel, sub_channel=sub_channel)
         root = XML.fromstring(mess)
         cruising = None
-        for cruise in root.findall(".//cruising"):
-            cruising = cruising or cruise.text == "1"
-        self._ptz_patrol_cruising[channel] = cruising
+        patrols: dict[str, int] = {}
+        for cruise in root.findall(".//cruiseList/cruise"):
+            data = get_keys_from_xml(cruise, {"patrolId": ("id", int), "enable": ("enable", int), "cruising": ("cruising", int), "name": ("name", str)})
+            cruising = cruising or data.get("cruising") == 1
+            if "id" in data and data.get("enable") == 1:
+                patrols[data.get("name") or f"patrol {data['id']}"] = data["id"]
+        self._ptz_patrol_cruising.setdefault(channel, {})[sub_channel] = cruising
+        self.http_api._ptz_patrols.setdefault(channel, {})[sub_channel] = patrols
 
     @http_cmd("Set3DPos")
     async def set_ptz_3d_zoom(self, **kwargs) -> None:
@@ -3202,7 +3212,9 @@ class Baichuan:
                 xml = xmls.PtzPreset.format(channel=channel, preset_id=id_val)
                 await self.send(cmd_id=19, channel=channel, sub_channel=sub_channel, body=xml)
                 return
-            raise NotSupportedError("PTZ patrol not yet supported")
+            if op not in {"StartPatrol", "StopPatrol"} or (xml_control := xml_body.find(".//PtzControl")) is None:
+                raise NotSupportedError(f"PTZ command '{op}' with id not supported")
+            XML.SubElement(xml_control, "patrolId").text = str(id_val)
 
         await self.send(cmd_id=18, channel=channel, sub_channel=sub_channel, body=xml_body)
 
@@ -5005,8 +5017,8 @@ class Baichuan:
     def ptz_running(self, channel: int) -> bool | None:
         return self._ptz_running.get(channel)
 
-    def ptz_patrol_cruising(self, channel: int) -> bool | None:
-        return self._ptz_patrol_cruising.get(channel)
+    def ptz_patrol_cruising(self, channel: int, sub_channel: int | None = None) -> bool | None:
+        return self._ptz_patrol_cruising.get(channel, {}).get(sub_channel)
 
     def tamper_state(self, channel: int) -> bool:
         return self._tamper_states.get(channel, False)
