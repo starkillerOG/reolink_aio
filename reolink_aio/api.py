@@ -296,7 +296,7 @@ class Host:
         self._enc_settings: dict[int, dict] = {}
         self._enc_range: dict[int, list[dict]] = {}
         self._ptz_patrol_settings: dict[int, dict] = {}
-        self._ptz_guard_settings: dict[int, dict] = {}
+        self._ptz_guard_settings: dict[int, dict[int | None, dict]] = {}  # channel -> sub_channel (None if no sub_channel) -> settings
         self._ptz_position: dict[int, dict[int | None, dict]] = {}  # channel -> sub_channel (None if no sub_channel) -> position
         self._ptz_3d_zoom_range: dict[int, dict] = {}
         self._email_settings: dict[int, dict] = {}
@@ -4247,7 +4247,7 @@ class Host:
                     self._ptz_patrols.setdefault(channel, {})[None] = patrols
 
                 elif data["cmd"] == "GetPtzGuard":
-                    self._ptz_guard_settings[channel] = data["value"]["PtzGuard"]
+                    self._ptz_guard_settings.setdefault(channel, {})[None] = data["value"]["PtzGuard"]
 
                 elif data["cmd"] == "GetPtzCurPos":
                     self._ptz_position.setdefault(channel, {})[None] = data["value"].get("PtzCurPos", {})
@@ -4758,16 +4758,16 @@ class Host:
         """tilt position"""
         return self._ptz_position.get(channel, {}).get(sub_channel, {}).get("Tpos")
 
-    def ptz_guard_enabled(self, channel: int) -> bool:
-        if channel not in self._ptz_guard_settings:
+    def ptz_guard_enabled(self, channel: int, sub_channel: int | None = None) -> bool:
+        values = self._ptz_guard_settings.get(channel, {}).get(sub_channel)
+        if not values:
             return False
 
-        values = self._ptz_guard_settings[channel]
         return values["benable"] == 1 and values["bexistPos"] == 1
 
-    def ptz_guard_time(self, channel: int) -> int:
+    def ptz_guard_time(self, channel: int, sub_channel: int | None = None) -> int:
         """Guard point return time in seconds"""
-        return self._ptz_guard_settings.get(channel, {}).get("timeout", 60)
+        return self._ptz_guard_settings.get(channel, {}).get(sub_channel, {}).get("timeout", 60)
 
     async def set_ptz_guard(self, channel: int, sub_channel: int | None = None, command: str | None = None, enable: bool | None = None, time: int | None = None) -> None:
         """Send PTZ guard."""

@@ -2234,6 +2234,8 @@ class Baichuan:
             for sub_channel in self.http_api.sub_channels(channel):
                 if self.supported(channel, "pan_tilt", sub_channel):
                     coroutines.append(("ptz_position", channel, self.get_ptz_position(channel, sub_channel)))
+                if sub_channel is not None and self.supported(channel, "ptz_guard", sub_channel):
+                    coroutines.append(("ptz_guard", channel, self.get_ptz_guard(channel, sub_channel)))
                 if sub_channel is not None and self.supported(channel, "ptz_preset_basic", sub_channel):
                     coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
                     coroutines.append(("ptz_patrol", channel, self.get_ptz_patrol(channel, sub_channel)))
@@ -2677,6 +2679,9 @@ class Baichuan:
                     coroutines.append(self.get_ptz_position(channel, sub_channel))
                 if self.http_api.supported(channel, "ptz_patrol", sub_channel) and inc_cmd("64", channel):
                     coroutines.append(self.get_ptz_patrol(channel, sub_channel))
+                if sub_channel is not None and self.supported(channel, "ptz_guard", sub_channel) and inc_cmd("GetPtzGuard", channel):
+                    # without sub_channel the PTZ guard settings are retrieved using the HTTP API
+                    coroutines.append(self.get_ptz_guard(channel, sub_channel))
 
             if self.supported(channel, "pre_record") and inc_cmd("594", channel):
                 coroutines.append(self.get_pre_recording(channel))
@@ -3144,7 +3149,7 @@ class Baichuan:
         """Get the PTZ Guard settings"""
         mess = await self.send(cmd_id=332, channel=channel, sub_channel=sub_channel)
         data = get_keys_from_xml(mess, {"timeout": ("timeout", int), "benable": ("benable", int), "bvalid": ("bexistPos", int)})
-        self.http_api._ptz_guard_settings.setdefault(channel, {}).update(data)
+        self.http_api._ptz_guard_settings.setdefault(channel, {}).setdefault(sub_channel, {}).update(data)
 
     @http_cmd("SetPtzGuard")
     async def set_ptz_guard(self, sub_channel: int | None = None, **kwargs) -> None:
@@ -3157,7 +3162,7 @@ class Baichuan:
             cmd_str = "setGrd"
 
         await self.get_ptz_guard(channel, sub_channel)
-        val = self.http_api._ptz_guard_settings.get(channel, {})
+        val = self.http_api._ptz_guard_settings.get(channel, {}).get(sub_channel, {})
 
         enable = param.get("benable", val.get("benable", 1))
         timeout = param.get("timeout", val.get("timeout", 60))
@@ -3165,6 +3170,8 @@ class Baichuan:
 
         xml = xmls.PtzGuard.format(channel=channel, enable=enable, cmd_str=cmd_str, timeout=timeout, set_pos=set_pos)
         await self.send(cmd_id=331, channel=channel, sub_channel=sub_channel, body=xml)
+        if cmd_str == "setGrd":
+            await self.get_ptz_guard(channel, sub_channel)
 
     async def get_ptz_patrol(self, channel: int, sub_channel: int | None = None) -> None:
         """Get the PTZ patrol info"""
