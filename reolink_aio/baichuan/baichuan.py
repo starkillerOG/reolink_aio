@@ -1553,6 +1553,18 @@ class Baichuan:
                     self._privacy_mode[channel] = state
                     _LOGGER.debug("Reolink %s TCP event channel %s, Privacy mode: %s", self.http_api.nvr_name, channel, state)
 
+        elif cmd_id == 723:  # PTZ coordinate point report, pushed when the PTZ finished moving
+            for item in root.findall(".//coordinatePoint"):
+                channel = self._get_channel_from_xml_element(item, "channel")
+                if channel is None:
+                    channel = self._get_channel_from_xml_element(item)
+                if channel is None:
+                    continue
+                for sub_ch in self.http_api.sub_channels(channel):
+                    if self.supported(channel, "ptz_position", sub_ch):
+                        self._loop.create_task(self._send_and_parse(433, channel, sub_ch))  # fetch PTZ pos
+            return
+
         elif cmd_id == 763:  # Tamper alarm
             if mess_id is None:
                 return
