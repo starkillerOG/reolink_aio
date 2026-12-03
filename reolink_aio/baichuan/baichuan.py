@@ -132,6 +132,15 @@ WHITELED_MODE_BC_TO_HTTP = {
 }
 WHITELED_MODE_HTTP_TO_BC = {v: k for k, v in WHITELED_MODE_BC_TO_HTTP.items()}
 
+REC_SCHEDULE_TYPE_BC_TO_HTTP = {
+    "MD": "MD",
+    "Normal": "TIMING",
+    "people": "AI_PEOPLE",
+    "vehicle": "AI_VEHICLE",
+    "dog_cat": "AI_DOG_CAT",
+}
+REC_SCHEDULE_TYPE_HTTP_TO_BC = {v: k for k, v in REC_SCHEDULE_TYPE_BC_TO_HTTP.items()}
+
 
 class Baichuan:
     """Reolink Baichuan API class."""
@@ -1065,6 +1074,14 @@ class Baichuan:
             rec_set["schedule"]["channel"] = channel
             if self.http_api.api_version("GetRec") >= 1:
                 rec_set["scheduleEnable"] = enable
+            table: dict[str, str] = {}
+            for item in root.findall(".//typeScheduleList/item"):
+                rec_type = item.findtext("type")
+                value_table = item.findtext("valueTable")
+                if rec_type is not None and value_table is not None:
+                    table[REC_SCHEDULE_TYPE_BC_TO_HTTP.get(rec_type, rec_type)] = value_table
+            if table:
+                rec_set["schedule"]["table"] = table
 
         elif cmd_id == 145:  # ChannelInfoList: Online and sleep status
             for event in root.findall(".//ChannelInfo"):
@@ -4075,12 +4092,27 @@ class Baichuan:
             enable = rec.get("schedule", {}).get("enable")
         if enable is None:
             enable = rec.get("enable")
+        table = rec.get("schedule", {}).get("table")
         packTime = rec.get("packTime")
         postRec = rec.get("postRec")
-        if channel is None or (enable is None and packTime is None and postRec is None):
+        if channel is None or (enable is None and table is None and packTime is None and postRec is None):
             raise InvalidParameterError(f"Baichuan host {self._host}: SetRecV20 invalid input params")
 
-        if enable is not None:
+        if table is not None:
+            # send back the full record config with the changed schedule tables
+            mess = await self.send(cmd_id=81, channel=channel)
+            xml_body = XML.fromstring(mess)
+            if enable is not None and (xml_enable := xml_body.find(".//enable")) is not None:
+                xml_enable.text = str(enable)
+            for item in xml_body.findall(".//typeScheduleList/item"):
+                rec_type = item.findtext("type")
+                if rec_type is None or (xml_table := item.find("valueTable")) is None:
+                    continue
+                value_table = table.get(REC_SCHEDULE_TYPE_BC_TO_HTTP.get(rec_type, rec_type))
+                if value_table is not None:
+                    xml_table.text = value_table
+            await self.send(cmd_id=82, channel=channel, body=xml_body)
+        elif enable is not None:
             xml = xmls.SetRecEnable.format(channel=channel, enable=enable)
             await self.send(cmd_id=82, channel=channel, body=xml)
         if packTime is not None or postRec is not None:
