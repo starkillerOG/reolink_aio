@@ -132,14 +132,13 @@ WHITELED_MODE_BC_TO_HTTP = {
 }
 WHITELED_MODE_HTTP_TO_BC = {v: k for k, v in WHITELED_MODE_BC_TO_HTTP.items()}
 
-REC_SCHEDULE_TYPE_BC_TO_HTTP = {
+SCHEDULE_TYPE_BC_TO_HTTP = {
     "MD": "MD",
     "Normal": "TIMING",
     "people": "AI_PEOPLE",
     "vehicle": "AI_VEHICLE",
     "dog_cat": "AI_DOG_CAT",
 }
-REC_SCHEDULE_TYPE_HTTP_TO_BC = {v: k for k, v in REC_SCHEDULE_TYPE_BC_TO_HTTP.items()}
 
 
 class Baichuan:
@@ -1074,13 +1073,7 @@ class Baichuan:
             rec_set["schedule"]["channel"] = channel
             if self.http_api.api_version("GetRec") >= 1:
                 rec_set["scheduleEnable"] = enable
-            table: dict[str, str] = {}
-            for item in root.findall(".//typeScheduleList/item"):
-                rec_type = item.findtext("type")
-                value_table = item.findtext("valueTable")
-                if rec_type is not None and value_table is not None:
-                    table[REC_SCHEDULE_TYPE_BC_TO_HTTP.get(rec_type, rec_type)] = value_table
-            if table:
+            if table := self._parse_schedule_table(root):
                 rec_set["schedule"]["table"] = table
 
         elif cmd_id == 145:  # ChannelInfoList: Online and sleep status
@@ -1185,6 +1178,8 @@ class Baichuan:
             data = get_keys_from_xml(root, {"enable": ("enable", int)})
             data["enable"] = data["enable"]
             data["schedule"] = {"enable": data["enable"]}
+            if table := self._parse_schedule_table(root):
+                data["schedule"]["table"] = table
             self.http_api._audio_alarm_settings.setdefault(channel, {}).update(data)
 
         elif cmd_id in {252, 253}:  # BatteryInfo
@@ -4071,6 +4066,28 @@ class Baichuan:
         xml = xmls.QuickReplyPlay_XML.format(channel=channel, file_id=file_id)
         await self.send(cmd_id=349, channel=channel, body=xml)
 
+    @staticmethod
+    def _parse_schedule_table(root: XML.Element) -> dict[str, str]:
+        """Schedule table (typeScheduleList) with the HTTP API type names"""
+        table: dict[str, str] = {}
+        for item in root.findall(".//typeScheduleList/item"):
+            sched_type = item.findtext("type")
+            value_table = item.findtext("valueTable")
+            if sched_type is not None and value_table is not None:
+                table[SCHEDULE_TYPE_BC_TO_HTTP.get(sched_type, sched_type)] = value_table
+        return table
+
+    @staticmethod
+    def _set_schedule_table(root: XML.Element, table: dict[str, str]) -> None:
+        """Replace the schedule tables (typeScheduleList) with the given ones, keyed by the HTTP API type names"""
+        for item in root.findall(".//typeScheduleList/item"):
+            sched_type = item.findtext("type")
+            if sched_type is None or (xml_table := item.find("valueTable")) is None:
+                continue
+            value_table = table.get(SCHEDULE_TYPE_BC_TO_HTTP.get(sched_type, sched_type))
+            if value_table is not None:
+                xml_table.text = value_table
+
     @http_cmd(["GetRecV20", "GetRec"])
     async def GetRec(self, channel: int, **_kwargs) -> None:
         """Get the recording info"""
@@ -4104,13 +4121,7 @@ class Baichuan:
             xml_body = XML.fromstring(mess)
             if enable is not None and (xml_enable := xml_body.find(".//enable")) is not None:
                 xml_enable.text = str(enable)
-            for item in xml_body.findall(".//typeScheduleList/item"):
-                rec_type = item.findtext("type")
-                if rec_type is None or (xml_table := item.find("valueTable")) is None:
-                    continue
-                value_table = table.get(REC_SCHEDULE_TYPE_BC_TO_HTTP.get(rec_type, rec_type))
-                if value_table is not None:
-                    xml_table.text = value_table
+            self._set_schedule_table(xml_body, table)
             await self.send(cmd_id=82, channel=channel, body=xml_body)
         elif enable is not None:
             xml = xmls.SetRecEnable.format(channel=channel, enable=enable)
@@ -4258,14 +4269,17 @@ class Baichuan:
         enable = param.get("enable")
         if enable is None:
             enable = param.get("schedule", {}).get("enable")
-        if channel is None or enable is None:
+        table = param.get("schedule", {}).get("table")
+        if channel is None or (enable is None and table is None):
             raise InvalidParameterError(f"Baichuan host {self._host}: SetAudioAlarm invalid input params")
 
         mess = await self.send(cmd_id=232, channel=channel)
         xml_body = XML.fromstring(mess)
 
-        if (xml_enable := xml_body.find(".//enable")) is not None:
+        if enable is not None and (xml_enable := xml_body.find(".//enable")) is not None:
             xml_enable.text = str(enable)
+        if table is not None:
+            self._set_schedule_table(xml_body, table)
 
         await self.send(cmd_id=231, channel=channel, body=xml_body)
 
