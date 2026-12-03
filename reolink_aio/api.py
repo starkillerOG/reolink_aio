@@ -2923,8 +2923,8 @@ class Host:
         if now - self._last_sw_id_check > 300 and (channel not in self._sw_hardware_id or channel not in self._sw_model_id):
             self._last_sw_id_check = now
 
-            # alternative: "https://reolink.com/wp-json/reo-v2/download/product/selection-list"
-            request_URL = "https://reolink.com/wp-json/reo-v2/download/hardware-version/selection-list"
+            # alternative: "https://apis.reolink.com/v2/shop/download-center/hardware-versions/?lang=en&country=US"
+            request_URL = "https://reolink.com/wp-json/reo-v2/download/hardware-version/selection-list?lang=en&country=US"
             json_data = await self.send_reolink_com(request_URL)
 
             chs: list[int | None] = [None]
@@ -2932,12 +2932,12 @@ class Host:
             for ch in chs:  # update the cache of all devices in one go
                 hw_ch_i = strip_model_str(self.camera_hardware_version(ch))
                 mod_ch_i = strip_model_str(self.camera_model(ch))
-                for device in json_data["data"]:
+                for device in json_data["items"]:
                     hw_json = strip_model_str(device["title"])
-                    mod_json = strip_model_str(device["dlProduct"]["title"])
+                    mod_json = strip_model_str(device["downloadProduct"]["title"])
                     if hw_json == hw_ch_i and mod_json == mod_ch_i:
                         self._sw_hardware_id[ch] = device["id"]
-                        self._sw_model_id[ch] = device["dlProduct"]["id"]
+                        self._sw_model_id[ch] = device["downloadProduct"]["id"]
 
         sw_model_id = self._sw_model_id.get(channel, 0)
         sw_hardware_id = self._sw_hardware_id.get(channel, 0)
@@ -6752,6 +6752,9 @@ class Host:
 
         if json_data is None:
             raise NoDataError(f"Request to {URL} returned no data: {data}")
+
+        if "items" in json_data:  # newer download center API format, without result code
+            return json_data
 
         resp_code = json_data.get("result", {}).get("code")
         if resp_code != 0:
