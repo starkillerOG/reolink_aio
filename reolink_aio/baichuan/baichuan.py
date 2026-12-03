@@ -208,6 +208,7 @@ class Baichuan:
         self._upgrade_state: int | bool = False  # online upgrade progress in %, False = not in progress
 
         # channel states
+        self._channel_online: dict[int, bool] = {}
         self._dev_info: dict[int | None, dict[str, str]] = {}
         self._network_info: dict[int | None, dict[str, str]] = {}
         self._wifi_connection: dict[int, bool] = {}
@@ -768,9 +769,9 @@ class Baichuan:
                 self._keepalive_interval = max(MIN_KEEP_ALLIVE_INTERVAL, min(time_since_recv - 2, self._keepalive_interval - 1))
                 _LOGGER.debug("Baichuan host %s: reducing keepalive interval from %.2f to %.2f s", self._host, origianal_keepalive, self._keepalive_interval)
 
-    def _get_channel_from_xml_element(self, xml_element: XML.Element, key: str = "channelId") -> int | None:
+    def _get_channel_from_xml_element(self, xml_element: XML.Element, key: str = "channelId", check: bool = True) -> int | None:
         channel = get_value_from_xml(xml_element, key, int)
-        if channel not in self.http_api._stream_channels and channel not in self.http_api._channels:
+        if check and channel not in self.http_api._stream_channels and channel not in self.http_api._channels:
             return None
         return channel
 
@@ -1065,9 +1066,10 @@ class Baichuan:
             if self.http_api.api_version("GetRec") >= 1:
                 rec_set["scheduleEnable"] = enable
 
-        elif cmd_id == 145:  # ChannelInfoList: Sleep status
+        elif cmd_id == 145:  # ChannelInfoList: Online and sleep status
             for event in root.findall(".//ChannelInfo"):
-                channel = self._get_channel_from_xml_element(event)
+                # also store channels not (yet) known, the initial message is pushed before the channels are discovered
+                channel = self._get_channel_from_xml_element(event, check=False)
                 if channel is None:
                     continue
                 channels.add(channel)
@@ -1075,6 +1077,11 @@ class Baichuan:
                 if state != self.http_api._sleep.get(channel):
                     _LOGGER.debug("Reolink %s TCP event channel %s, sleeping: %s", self.http_api.nvr_name, channel, state)
                 self.http_api._sleep[channel] = state
+                if (state := get_value_from_xml(event, "state")) is not None:
+                    online = state == "connect"
+                    if online != self._channel_online.get(channel):
+                        _LOGGER.debug("Reolink %s TCP event channel %s, online: %s", self.http_api.nvr_name, channel, online)
+                    self._channel_online[channel] = online
 
         if cmd_id == 208:  # PowerLed/IrLights
             channel = self._get_channel_from_xml_element(root)

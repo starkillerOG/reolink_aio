@@ -703,7 +703,11 @@ class Host:
         return channel
 
     def camera_online(self, channel: int) -> bool:
-        if not self.is_nvr or not self._GetChannelStatus_present:
+        if not self.is_nvr:
+            return True
+        if not self.baichuan._channel_online.get(channel, True):
+            return False
+        if not self._GetChannelStatus_present:
             return True
         return self._channel_online.get(channel, False) and self._channel_online_check.get(channel, True)
 
