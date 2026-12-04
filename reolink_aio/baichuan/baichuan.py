@@ -4617,21 +4617,23 @@ class Baichuan:
         else:
             stream_type = 0
 
+        # open the search once, the fileHandle is then used to retrieve all pages
+        xml = xmls.FindRecVideoOpen.format(channel=channel, uid=uid, stream_type=stream_type, time_range=xml_time_range(start, end))
+        mess = await self.send(cmd_id=272, channel=channel, body=xml)
+        fileHandle = get_value_from_xml(mess, "fileHandle")
+        if fileHandle is None:
+            raise UnexpectedDataError(f"Baichuan host {self._host}: search_vod_type: no fileHandle received for channel {channel}")
+
+        xml = xmls.FindRecVideo.format(channel=channel, fileHandle=fileHandle)
         finished: int | None = 0
         request_i = 0
-        while finished == 0:
-            request_i += 1
-            if request_i > 100:
-                _LOGGER.warning("Baichuan host %s: search_vod_type took more then 100 itterations, quitting", self._host)
-                break
-            xml = xmls.FindRecVideoOpen.format(channel=channel, uid=uid, stream_type=stream_type, time_range=xml_time_range(start, end))
-            mess = await self.send(cmd_id=272, channel=channel, body=xml)
-            fileHandle = get_value_from_xml(mess, "fileHandle")
-            if fileHandle is None:
-                raise UnexpectedDataError(f"Baichuan host {self._host}: search_vod_type: no fileHandle received for channel {channel}")
-
-            xml = xmls.FindRecVideo.format(channel=channel, fileHandle=fileHandle)
-            try:
+        try:
+            # repeat cmd_id 273 with the same fileHandle to get the next page until bFinished = 1
+            while finished == 0:
+                request_i += 1
+                if request_i > 100:
+                    _LOGGER.warning("Baichuan host %s: search_vod_type took more then 100 itterations, quitting", self._host)
+                    break
                 mess = await self.send(cmd_id=273, channel=channel, body=xml)
                 root = XML.fromstring(mess)
                 main = root.find("alarmVideoInfo")
@@ -4727,15 +4729,13 @@ class Baichuan:
                         vod_file.bc_triggers |= VOD_trigger.TAKEN_ITEM
                         vod_dict[VOD_trigger.TAKEN_ITEM].append(vod_file)
 
-                if finished == 0:
-                    if time_event is None:
-                        break
-                    start = time_event
-            finally:
-                try:
-                    await self.send(cmd_id=274, channel=channel, body=xml)
-                except ReolinkError as err:
-                    _LOGGER.debug("Baichuan host %s: search_vod_type: error closing the search of channel %s: %s", self._host, channel, err)
+                if time_event is None:
+                    break
+        finally:
+            try:
+                await self.send(cmd_id=274, channel=channel, body=xml)
+            except ReolinkError as err:
+                _LOGGER.debug("Baichuan host %s: search_vod_type: error closing the search of channel %s: %s", self._host, channel, err)
 
         return vod_type_dict, vod_dict
 
