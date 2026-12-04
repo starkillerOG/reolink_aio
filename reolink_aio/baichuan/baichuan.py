@@ -1849,7 +1849,7 @@ class Baichuan:
                 return
 
             # protect against continues login attempts
-            if time_now() - self._last_login < 15:
+            if time_now() - self._last_login < 5:
                 raise LoginError(f"Baichuan host {self._host}: Last login attempt was only {time_now() - self._last_login} sec ago, not allowing another attempt")
 
             set_last_login = True
