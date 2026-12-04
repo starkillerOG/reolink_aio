@@ -307,7 +307,7 @@ class Host:
         self._sleep: dict[int, bool] = {}
         self._battery: dict[int, dict] = {}
         self._pir: dict[int, dict] = {}
-        self._privacy_mask: dict[int, dict] = {}
+        self._privacy_mask: dict[int, dict[int | None, dict]] = {}  # channel -> sub_channel (None if no sub_channel) -> settings
         self._recording_settings: dict[int, dict] = {}
         self._recording_range: dict[int, dict] = {}
         self._manual_record_settings: dict[int, dict] = {}
@@ -953,8 +953,8 @@ class Host:
 
         return self._buzzer_settings[channel]["Buzzer"]["scheduleEnable"] == 1
 
-    def privacy_mask_enabled(self, channel: int) -> bool:
-        return self._privacy_mask.get(channel, {}).get("enable") == 1
+    def privacy_mask_enabled(self, channel: int, sub_channel: int | None = None) -> bool:
+        return self._privacy_mask.get(channel, {}).get(sub_channel, {}).get("enable") == 1
 
     def whiteled_state(self, channel: int) -> bool:
         return self._whiteled_settings.get(channel, {}).get("state", 0) == 1
@@ -1788,8 +1788,9 @@ class Host:
                 self._add_capability("stream", channel)
                 self._add_capability("snapshot", channel)
 
-            if (self.api_version("mask", channel) > 0 or self.baichuan.supported(channel, "privacy_mask_basic")) and self._privacy_mask.get(channel, {}).get("area"):
-                self._add_capability("privacy_mask", channel)
+            mask_area = self._privacy_mask.get(channel, {}).get(None, {}).get("area")
+            if (self.api_version("mask", channel) > 0 or self.baichuan.supported(channel, "privacy_mask_basic")) and mask_area:
+                self._add_capability_sub("privacy_mask", channel)
 
             ptz_ver = self.api_version("ptzType", channel)
             if ptz_ver != 0:
@@ -1818,7 +1819,7 @@ class Host:
                     if self.api_version("supportPtzCalibration", channel) > 0 or self.api_version("supportPtzCheck", channel) > 0:
                         self._add_capability_once("ptz_callibrate", channel)
                     if self.api_version("GetPtzGuard", channel) > 0:
-                        self._add_capability_once("ptz_guard", channel)
+                        self._add_capability_sub("ptz_guard", channel, once=True)
                 if ptz_ver in [2, 3]:
                     if self.api_version("supportPtzSpeed", channel, no_key_return=1) > 0:
                         self._add_capability_once("ptz_speed", channel)
@@ -1833,9 +1834,9 @@ class Host:
                         _LOGGER.debug("Camera %s reported to support zoom, but zoom range not available", self.camera_name(channel))
 
             if self.ptz_presets(channel):
-                self._add_capability_once("ptz_presets", channel)
+                self._add_capability_sub("ptz_presets", channel, once=True)
             if self.ptz_patrols(channel):
-                self._add_capability_once("ptz_patrol", channel)
+                self._add_capability_sub("ptz_patrol", channel, once=True)
 
             if self.is_nvr and self.api_version("supportAutoTrackStream", channel) > 0:
                 self._add_capability("autotrack_stream", channel)
@@ -2003,6 +2004,20 @@ class Host:
 
             if self.backlight_state(channel) is not None:
                 self._add_capability("backLight", channel)
+
+    def _add_capability_sub(self, capability: str, channel: int, sub_channel: int | None = None, once: bool = False):
+        """Add a capability flag that is either present on the sub_channels or on the channel as a whole (sub_channel None), not both.
+        With once=True it only gets added to at most 1 channel for dual lens cameras."""
+        ch_caps = self._capabilities[channel]
+        if sub_channel is None:
+            if any(capability in sub_caps for sub_caps in ch_caps.values()):
+                return
+        else:
+            ch_caps[None].discard(capability)
+        if once:
+            self._add_capability_once(capability, channel, sub_channel)
+            return
+        ch_caps[sub_channel].add(capability)
 
     def _add_capability_once(self, capability: str, channel: int | None = None, sub_channel: int | None = None):
         """Add a capability flag, but make sure it only gets added to at most 1 channel for dual lens cameras."""
@@ -4212,7 +4227,7 @@ class Host:
                     self._pir[channel] = data["value"]["pirInfo"]
 
                 elif data["cmd"] == "GetMask":
-                    self._privacy_mask[channel] = data["value"]["Mask"]
+                    self._privacy_mask.setdefault(channel, {})[None] = data["value"]["Mask"]
 
                 elif data["cmd"] == "GetRec":
                     self._recording_settings.setdefault(channel, {}).update(data["value"]["Rec"])
@@ -5146,13 +5161,18 @@ class Host:
         body = [{"cmd": "SetBuzzerAlarmV20", "action": 0, "param": {"Buzzer": {"scheduleEnable": on_off, "schedule": {"channel": channel}}}}]
         await self.send_setting(body)
 
-    async def set_privacy_mask(self, channel: int, enable: bool) -> None:
+    async def set_privacy_mask(self, channel: int, enable: bool, sub_channel: int | None = None) -> None:
         """Turn the privacy mask on/off"""
-        if not self.supported(channel, "privacy_mask"):
+        if not self.supported(channel, "privacy_mask", sub_channel):
             raise NotSupportedError(f"set_privacy_mask: privacy mask on camera {self.camera_name(channel)} is not available")
 
         on_off = 1 if enable else 0
-        body = [{"cmd": "SetMask", "action": 0, "param": {"Mask": {"channel": channel, "enable": on_off}}}]
+        params = {"Mask": {"channel": channel, "enable": on_off}}
+        if sub_channel is not None:
+            await self.baichuan.SetMask(**params, sub_channel=sub_channel)
+            return
+
+        body = [{"cmd": "SetMask", "action": 0, "param": params}]
         await self.send_setting(body)
 
     async def set_audio(self, channel: int, enable: bool) -> None:

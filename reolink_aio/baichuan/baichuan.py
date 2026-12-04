@@ -2169,7 +2169,7 @@ class Baichuan:
                         if not (ptz_ctr >> 1) & 1:  # 2th bit (2), shift 1
                             self._add_capability_once("ptz_diagonal", channel, sub_ch)
                         if (ptz_ctr >> 2) & 1:  # 3th bit (4), shift 2
-                            self._add_capability_once("ptz_guard", channel, sub_ch)
+                            self._add_capability_sub("ptz_guard", channel, sub_ch, once=True)
                         if (ptz_ctr >> 3) & 1:  # 4th bit (8), shift 3
                             self._add_capability_once("ptz_callibrate", channel, sub_ch)
                         if (ptz_ctr >> 6) & 1:  # 7th bit (64), shift 6
@@ -2234,11 +2234,14 @@ class Baichuan:
             for sub_channel in self.http_api.sub_channels(channel):
                 if self.supported(channel, "pan_tilt", sub_channel):
                     coroutines.append(("ptz_position", channel, self.get_ptz_position(channel, sub_channel)))
-                if sub_channel is not None and self.supported(channel, "ptz_guard", sub_channel):
-                    coroutines.append(("ptz_guard", channel, self.get_ptz_guard(channel, sub_channel)))
-                if sub_channel is not None and self.supported(channel, "ptz_preset_basic", sub_channel):
-                    coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
-                    coroutines.append(("ptz_patrol", channel, self.get_ptz_patrol(channel, sub_channel)))
+                if sub_channel is not None:
+                    if self.supported(channel, "ptz_guard", sub_channel):
+                        coroutines.append(("ptz_guard", channel, self.get_ptz_guard(channel, sub_channel)))
+                    if self.supported(channel, "privacy_mask_basic"):
+                        coroutines.append(("privacy_mask", channel, self.GetMask(channel, sub_channel)))
+                    if self.supported(channel, "ptz_preset_basic", sub_channel):
+                        coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
+                        coroutines.append(("ptz_patrol", channel, self.get_ptz_patrol(channel, sub_channel)))
 
         # Channel capabilities
         for channel in self.http_api._channels:
@@ -2469,14 +2472,18 @@ class Baichuan:
                         if self.http_api.ptz_tilt_position(channel, sub_channel) is not None:
                             self._add_capability("ptz_position", channel, sub_channel)
                             self._add_capability("ptz_tilt_position", channel, sub_channel)
+                elif cmd_id == "privacy_mask":
+                    for sub_channel in self.http_api.sub_channels(channel):
+                        if sub_channel is not None and self.http_api._privacy_mask.get(channel, {}).get(sub_channel, {}).get("area"):
+                            self._add_capability_sub("privacy_mask", channel, sub_channel)
                 elif cmd_id == "ptz_preset":
                     for sub_channel in self.http_api.sub_channels(channel):
                         if sub_channel is not None and self.http_api.ptz_presets(channel, sub_channel):
-                            self._add_capability("ptz_presets", channel, sub_channel)
+                            self._add_capability_sub("ptz_presets", channel, sub_channel)
                 elif cmd_id == "ptz_patrol":
                     for sub_channel in self.http_api.sub_channels(channel):
                         if sub_channel is not None and self.http_api.ptz_patrols(channel, sub_channel):
-                            self._add_capability("ptz_patrol", channel, sub_channel)
+                            self._add_capability_sub("ptz_patrol", channel, sub_channel)
                 elif cmd_id == "GetAudioCfg":
                     self._add_capability("volume", channel)
                     if self.api_version("doorbellVersion", channel) > 0 and "visitorLoudspeaker" in self.http_api._audio_settings.get(channel, {}):
@@ -2495,6 +2502,20 @@ class Baichuan:
                 elif cmd_id == "GetPirInfo":
                     if self.http_api._pir.get(channel, {}).get("interval_max", 0) > 0:
                         self._add_capability("PIR_interval", channel)
+
+    def _add_capability_sub(self, capability: str, channel: int, sub_channel: int | None = None, once: bool = False):
+        """Add a capability flag that is either present on the sub_channels or on the channel as a whole (sub_channel None), not both.
+        With once=True it only gets added to at most 1 channel for dual lens cameras."""
+        ch_caps = self.capabilities[channel]
+        if sub_channel is None:
+            if any(capability in sub_caps for sub_caps in ch_caps.values()):
+                return
+        else:
+            ch_caps[None].discard(capability)
+        if once:
+            self._add_capability_once(capability, channel, sub_channel)
+            return
+        ch_caps[sub_channel].add(capability)
 
     def _add_capability_once(self, capability: str, channel: int | None = None, sub_channel: int | None = None):
         """Add a capability flag, but make sure it only gets added to at most 1 channel for dual lens cameras."""
@@ -2679,9 +2700,12 @@ class Baichuan:
                     coroutines.append(self.get_ptz_position(channel, sub_channel))
                 if self.http_api.supported(channel, "ptz_patrol", sub_channel) and inc_cmd("64", channel):
                     coroutines.append(self.get_ptz_patrol(channel, sub_channel))
-                if sub_channel is not None and self.supported(channel, "ptz_guard", sub_channel) and inc_cmd("GetPtzGuard", channel):
-                    # without sub_channel the PTZ guard settings are retrieved using the HTTP API
-                    coroutines.append(self.get_ptz_guard(channel, sub_channel))
+                if sub_channel is not None:
+                    # without sub_channel these settings are retrieved using the HTTP API
+                    if self.supported(channel, "ptz_guard", sub_channel) and inc_cmd("GetPtzGuard", channel):
+                        coroutines.append(self.get_ptz_guard(channel, sub_channel))
+                    if self.supported(channel, "privacy_mask", sub_channel) and inc_cmd("GetMask", channel):
+                        coroutines.append(self.GetMask(channel, sub_channel))
 
             if self.supported(channel, "pre_record") and inc_cmd("594", channel):
                 coroutines.append(self.get_pre_recording(channel))
@@ -3516,27 +3540,31 @@ class Baichuan:
         await self.get_privacy_mode(channel)
 
     @http_cmd("GetMask")
-    async def GetMask(self, channel: int, **_kwargs) -> None:
+    async def GetMask(self, channel: int, sub_channel: int | None = None, **_kwargs) -> None:
         """Get the privacy mask"""
-        mess = await self.send(cmd_id=52, channel=channel)
+        mess = await self.send(cmd_id=52, channel=channel, sub_channel=sub_channel)
         data = get_keys_from_xml(mess, {"Shelter/enable": ("enable", int)}, recursive=False)
         root = XML.fromstring(mess)
         if root.find("Shelter/shelterList/Shelter") is not None:
             data["area"] = True
-        self.http_api._privacy_mask.setdefault(channel, {}).update(data)
+        self.http_api._privacy_mask.setdefault(channel, {}).setdefault(sub_channel, {}).update(data)
 
     @http_cmd("SetMask")
-    async def SetMask(self, **kwargs) -> None:
-        """Get the privacy mask"""
+    async def SetMask(self, sub_channel: int | None = None, **kwargs) -> None:
+        """Set the privacy mask"""
         param = kwargs["Mask"]
         channel = param["channel"]
-        mess = await self.send(cmd_id=52, channel=channel)
+        mess = await self.send(cmd_id=52, channel=channel, sub_channel=sub_channel)
         xml_body = XML.fromstring(mess)
 
         if (enable := param.get("enable")) is not None and (xml_enable := xml_body.find("Shelter/enable")) is not None:
             xml_enable.text = str(enable)
 
+        # the logicChannel in the body selects the sub_channel, cmd_id 53 with a sub_channel extension gives a 400 error for sub_channel 1
         await self.send(cmd_id=53, channel=channel, body=xml_body)
+        if sub_channel is not None:
+            # without sub_channel the privacy mask is refreshed using the HTTP API
+            await self.GetMask(channel, sub_channel)
 
     @http_cmd("CheckFirmware")
     async def CheckFirmware(self, **_kwargs) -> None:
