@@ -4621,8 +4621,8 @@ class Baichuan:
         request_i = 0
         while finished == 0:
             request_i += 1
-            if request_i > 50:
-                _LOGGER.warning("Baichuan host %s: search_vod_type took more then 50 itterations, quitting", self._host)
+            if request_i > 100:
+                _LOGGER.warning("Baichuan host %s: search_vod_type took more then 100 itterations, quitting", self._host)
                 break
             xml = xmls.FindRecVideoOpen.format(channel=channel, uid=uid, stream_type=stream_type, time_range=xml_time_range(start, end))
             mess = await self.send(cmd_id=272, channel=channel, body=xml)
