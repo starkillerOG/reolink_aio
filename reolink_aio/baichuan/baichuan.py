@@ -762,12 +762,19 @@ class Baichuan:
             _LOGGER.error("Baichuan host %s: lost event subscription after %.2f s and failed to reestablished connection", self._host, time_since_recv)
             _LOGGER.debug("Baichuan host %s: failed to reestablished connection: %s", self._host, str(err))
             self._time_connection_lost = time_start
+            if 0 < time_since_recv < self._keepalive_interval:
+                # the device closed the idle connection before the next keepalive, the new login can be refused because it is too soon after the last one
+                self._reduce_keepalive_interval(time_since_recv)
         else:
             _LOGGER.debug("Baichuan host %s: lost event subscription after %.2f s, but reestablished connection immediately", self._host, time_since_recv)
             if time_now() - time_start < 5:
-                origianal_keepalive = self._keepalive_interval
-                self._keepalive_interval = max(MIN_KEEP_ALLIVE_INTERVAL, min(time_since_recv - 2, self._keepalive_interval - 1))
-                _LOGGER.debug("Baichuan host %s: reducing keepalive interval from %.2f to %.2f s", self._host, origianal_keepalive, self._keepalive_interval)
+                self._reduce_keepalive_interval(time_since_recv)
+
+    def _reduce_keepalive_interval(self, time_since_recv: float) -> None:
+        """Send the keepalive before the device closes an idle connection"""
+        origianal_keepalive = self._keepalive_interval
+        self._keepalive_interval = max(MIN_KEEP_ALLIVE_INTERVAL, min(time_since_recv - 2, self._keepalive_interval - 1))
+        _LOGGER.debug("Baichuan host %s: reducing keepalive interval from %.2f to %.2f s", self._host, origianal_keepalive, self._keepalive_interval)
 
     def _get_channel_from_xml_element(self, xml_element: XML.Element, key: str = "channelId", check: bool = True) -> int | None:
         channel = get_value_from_xml(xml_element, key, int)
