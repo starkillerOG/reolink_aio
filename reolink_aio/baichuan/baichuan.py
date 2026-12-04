@@ -2206,7 +2206,7 @@ class Baichuan:
         RtmpVersion = self.api_version("rtmp")
         replayVersion = self.api_version("replayVersion")
         noExternStream = self.api_version("noExternStream", no_key_return=0)
-        coroutines: list[tuple[Any, int, Coroutine]] = []
+        coroutines: list[tuple[Any, int | tuple[int, int | None], Coroutine]] = []
         for channel in self.http_api._stream_channels:
             for sub_channel in self.http_api.sub_channels(channel):
                 self.capabilities.setdefault(channel, {}).setdefault(sub_channel, set())
@@ -2233,15 +2233,15 @@ class Baichuan:
 
             for sub_channel in self.http_api.sub_channels(channel):
                 if self.supported(channel, "pan_tilt", sub_channel):
-                    coroutines.append(("ptz_position", channel, self.get_ptz_position(channel, sub_channel)))
+                    coroutines.append(("ptz_position", (channel, sub_channel), self.get_ptz_position(channel, sub_channel)))
                 if sub_channel is not None:
                     if self.supported(channel, "ptz_guard", sub_channel):
-                        coroutines.append(("ptz_guard", channel, self.get_ptz_guard(channel, sub_channel)))
+                        coroutines.append(("ptz_guard", (channel, sub_channel), self.get_ptz_guard(channel, sub_channel)))
                     if self.supported(channel, "privacy_mask_basic"):
-                        coroutines.append(("privacy_mask", channel, self.GetMask(channel, sub_channel)))
+                        coroutines.append(("privacy_mask", (channel, sub_channel), self.GetMask(channel, sub_channel)))
                     if self.supported(channel, "ptz_preset_basic", sub_channel):
-                        coroutines.append(("ptz_preset", channel, self.get_ptz_preset(channel, sub_channel)))
-                        coroutines.append(("ptz_patrol", channel, self.get_ptz_patrol(channel, sub_channel)))
+                        coroutines.append(("ptz_preset", (channel, sub_channel), self.get_ptz_preset(channel, sub_channel)))
+                        coroutines.append(("ptz_patrol", (channel, sub_channel), self.get_ptz_patrol(channel, sub_channel)))
 
         # Channel capabilities
         for channel in self.http_api._channels:
@@ -2415,7 +2415,8 @@ class Baichuan:
                 _LOGGER.warning("Baichuan host %s: Timeout of 3*%s sec getting channel capabilities", self._host, TIMEOUT)
                 results = []
             for i, result in enumerate(results):
-                cmd_id, channel, _ = coroutines[i]
+                cmd_id, ch, _ = coroutines[i]
+                channel, sub_channel = ch if isinstance(ch, tuple) else (ch, None)
                 if isinstance(result, ReolinkError):
                     _LOGGER.debug("%s, during getting of channel capabilities cmd_id %s", result, cmd_id)
                     continue
@@ -2465,25 +2466,21 @@ class Baichuan:
                         if result.get("smartTrackModeAbility", 0).bit_count() > 1:
                             self._add_capability("auto_track_method", channel)
                 elif cmd_id == "ptz_position":
-                    for sub_channel in self.http_api.sub_channels(channel):
-                        if self.http_api.ptz_pan_position(channel, sub_channel) is not None:
-                            self._add_capability("ptz_position", channel, sub_channel)
-                            self._add_capability("ptz_pan_position", channel, sub_channel)
-                        if self.http_api.ptz_tilt_position(channel, sub_channel) is not None:
-                            self._add_capability("ptz_position", channel, sub_channel)
-                            self._add_capability("ptz_tilt_position", channel, sub_channel)
+                    if self.http_api.ptz_pan_position(channel, sub_channel) is not None:
+                        self._add_capability("ptz_position", channel, sub_channel)
+                        self._add_capability("ptz_pan_position", channel, sub_channel)
+                    if self.http_api.ptz_tilt_position(channel, sub_channel) is not None:
+                        self._add_capability("ptz_position", channel, sub_channel)
+                        self._add_capability("ptz_tilt_position", channel, sub_channel)
                 elif cmd_id == "privacy_mask":
-                    for sub_channel in self.http_api.sub_channels(channel):
-                        if sub_channel is not None and self.http_api._privacy_mask.get(channel, {}).get(sub_channel, {}).get("area"):
-                            self._add_capability_sub("privacy_mask", channel, sub_channel)
+                    if self.http_api._privacy_mask.get(channel, {}).get(sub_channel, {}).get("area"):
+                        self._add_capability_sub("privacy_mask", channel, sub_channel)
                 elif cmd_id == "ptz_preset":
-                    for sub_channel in self.http_api.sub_channels(channel):
-                        if sub_channel is not None and self.http_api.ptz_presets(channel, sub_channel):
-                            self._add_capability_sub("ptz_presets", channel, sub_channel)
+                    if self.http_api.ptz_presets(channel, sub_channel):
+                        self._add_capability_sub("ptz_presets", channel, sub_channel)
                 elif cmd_id == "ptz_patrol":
-                    for sub_channel in self.http_api.sub_channels(channel):
-                        if sub_channel is not None and self.http_api.ptz_patrols(channel, sub_channel):
-                            self._add_capability_sub("ptz_patrol", channel, sub_channel)
+                    if self.http_api.ptz_patrols(channel, sub_channel):
+                        self._add_capability_sub("ptz_patrol", channel, sub_channel)
                 elif cmd_id == "GetAudioCfg":
                     self._add_capability("volume", channel)
                     if self.api_version("doorbellVersion", channel) > 0 and "visitorLoudspeaker" in self.http_api._audio_settings.get(channel, {}):
