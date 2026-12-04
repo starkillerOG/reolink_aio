@@ -6753,10 +6753,7 @@ class Host:
         if json_data is None:
             raise NoDataError(f"Request to {URL} returned no data: {data}")
 
-        if "items" in json_data:  # newer download center API format, without result code
-            return json_data
-
-        resp_code = json_data.get("result", {}).get("code")
+        resp_code = json_data.get("result", {}).get("code", 0)
         if resp_code != 0:
             raise ApiError(f"Request to {URL} returned error code {resp_code}, data:\n{json_data}", rspCode=resp_code)
 
