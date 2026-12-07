@@ -1856,6 +1856,9 @@ class Host:
             if self.api_version("supportAiAnimal", channel) and self.ai_supported(channel, PET_DETECTION_TYPE):
                 self._add_capability("ai_animal", channel)
 
+            if self.is_doorbell(channel):
+                self._add_capability("visitor", channel)
+
             for key, value in self._ai_detection_support.get(channel, {}).items():
                 if value:
                     self._add_capability(f"ai_{key}", channel)
