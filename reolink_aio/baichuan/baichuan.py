@@ -2423,7 +2423,9 @@ class Baichuan:
                 if isinstance(result, BaseException):
                     raise result
 
-                if cmd_id == 10:  # two way audio
+                # The NVR does not pass the RTSP audio backchannel through to
+                # its channels, so never report two-way audio support for NVR channels.
+                if cmd_id == 10 and not self.http_api.is_nvr:  # two way audio
                     root = XML.fromstring(result)
                     for audio in root.findall(".//audioStreamMode"):
                         if audio.text == "mixAudioStream":
