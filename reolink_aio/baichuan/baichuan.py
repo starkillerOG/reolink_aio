@@ -219,6 +219,7 @@ class Baichuan:
         self._ptz_running: dict[int, bool] = {}
         self._ptz_position: dict[int, dict[str, str]] = {}
         self._ptz_patrol_cruising: dict[int, dict[int | None, bool | None]] = {}  # channel -> sub_channel (None if no sub_channel) -> cruising
+        self._lens_type: dict[int, dict[int | None, str]] = {}  # channel -> sub_channel -> lens type
         self._privacy_mode: dict[int, bool] = {}
         self._ai_detect: dict[int, dict[str, dict[int, dict[str, Any]]]] = {}
         self._tamper_states: dict[int, bool] = {}
@@ -2235,6 +2236,7 @@ class Baichuan:
                 if self.supported(channel, "pan_tilt", sub_channel):
                     coroutines.append(("ptz_position", (channel, sub_channel), self.get_ptz_position(channel, sub_channel)))
                 if sub_channel is not None:
+                    coroutines.append(("lens_type", (channel, sub_channel), self.get_lens_type(channel, sub_channel)))
                     if self.supported(channel, "ptz_guard", sub_channel):
                         coroutines.append(("ptz_guard", (channel, sub_channel), self.get_ptz_guard(channel, sub_channel)))
                     if self.supported(channel, "privacy_mask_basic"):
@@ -3164,6 +3166,13 @@ class Baichuan:
                 presets[data["name"]] = data["id"]
 
         self.http_api._ptz_presets.setdefault(channel, {})[sub_channel] = presets
+
+    async def get_lens_type(self, channel: int, sub_channel: int | None = None) -> None:
+        """Get the lens type of a (sub) channel"""
+        mess = await self.send(cmd_id=738, channel=channel, sub_channel=sub_channel)
+        lens_type = get_value_from_xml(mess, "lensType")
+        if lens_type:
+            self._lens_type.setdefault(channel, {})[sub_channel] = lens_type
 
     @http_cmd("GetPtzGuard")
     async def get_ptz_guard(self, channel: int, sub_channel: int | None = None) -> None:
@@ -5048,6 +5057,10 @@ class Baichuan:
 
     def ptz_running(self, channel: int) -> bool | None:
         return self._ptz_running.get(channel)
+
+    def lens_type(self, channel: int, sub_channel: int | None = None) -> str | None:
+        """known values: wide, telephoto, track"""
+        return self._lens_type.get(channel, {}).get(sub_channel)
 
     def ptz_patrol_cruising(self, channel: int, sub_channel: int | None = None) -> bool | None:
         return self._ptz_patrol_cruising.get(channel, {}).get(sub_channel)
