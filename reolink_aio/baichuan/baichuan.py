@@ -2102,6 +2102,12 @@ class Baichuan:
             self._add_capability("sync_time")
         if self.api_version("upgrade") > 0:
             self._add_capability("update")
+        elif self._dev_type in ["ipc", "wifi_ipc", "nxp_ipc", "wifi_solo_ipc"]:
+            # the Reolink apps offer the upgrade for all cameras, the upgrade ability is only needed for DVR/NVR/base
+            self._add_capability("update")
+        elif self._dev_type not in ["", "dvr", "nvr", "wifi_nvr", "base"] and self.http_api.num_channels == 1:
+            # other single channel devices, like the Reolink apps
+            self._add_capability("update")
         replayVersion = self.api_version("replayVersion")
         if (replayVersion >> 1) & 1:  # bit 1
             self._add_capability("replay_trigger")
