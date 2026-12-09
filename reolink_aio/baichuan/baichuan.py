@@ -464,10 +464,12 @@ class Baichuan:
         on_response: Callable[[str], None] | None = None,
         stop_cmd_id: int | None = None,
         lock_per_device: bool = False,
+        stop_body: str | None = None,
     ) -> AsyncGenerator[bytes, None]:
         """
         Generic send method which yields the binary payload in chunks while it is being received.
         stop_cmd_id is send to the camera to abort the payload if the consumer stops before the end of the payload.
+        stop_body: body of the stop_cmd_id, when given the stop is send with the mess_id of the cmd_id (needed to stop a live preview).
         on_response is called with the body of the response to the command, before the payload is received.
         lock_per_device allows only one payload of this cmd_id at a time for the whole device instead of per channel.
         """
@@ -525,14 +527,15 @@ class Baichuan:
             self._payload_queue.pop((cmd_id, full_mess_id), None)  # drop remaining chunks of this payload
             if not finished and stop_cmd_id is not None:
                 # do not await in the finally, that would delay cancellation
-                self._loop.create_task(self._stop_payload_stream(stop_cmd_id, channel, lock))
+                stop_mess_id = mess_id if stop_body is not None else None
+                self._loop.create_task(self._stop_payload_stream(stop_cmd_id, channel, lock, stop_body or "", stop_mess_id))
             else:
                 lock.release()  # allow the next payload request of this cmd_id on this channel
 
-    async def _stop_payload_stream(self, stop_cmd_id: int, channel: int | None, lock: asyncio.Lock) -> None:
+    async def _stop_payload_stream(self, stop_cmd_id: int, channel: int | None, lock: asyncio.Lock, body: str = "", mess_id: int | None = None) -> None:
         """Abort a streamed payload and release the lock for the next payload request afterwards"""
         try:
-            await self.send(cmd_id=stop_cmd_id, channel=channel)
+            await self.send(cmd_id=stop_cmd_id, channel=channel, body=body, mess_id=mess_id)
         except ReolinkError as err:
             _LOGGER.debug("Baichuan host %s: failed to abort payload with cmd_id %s channel %s: %s", self._host, stop_cmd_id, channel, err)
         finally:
@@ -4889,6 +4892,32 @@ class Baichuan:
         async for part in self.stream_mp4(channel, start, end, stream, ffmpeg):
             mp4_parts.append(part)
         return b"".join(mp4_parts)
+
+    async def _live_stream(self, channel: int, stream: str) -> AsyncGenerator[bytes, None]:
+        """Yield the Baichuan media stream of the live preview of a channel in chunks, until the consumer stops"""
+        if "main" in stream:
+            stream_type, handle = "mainStream", 0
+        elif stream == "ext":
+            stream_type, handle = "externStream", 1024
+        else:
+            stream_type, handle = "subStream", 256  # handles as used by the Reolink client
+        xml = xmls.Preview.format(channel=channel, handle=handle, stream_type=stream_type)
+        # the camera only stops the preview on a stop with the mess_id of the start and the same channel/handle
+        stop_xml = xmls.PreviewStop.format(channel=channel, handle=handle)
+        live = self.send_payload_stream(cmd_id=3, channel=channel, body=xml, stop_cmd_id=4, stop_body=stop_xml)
+        async with aclosing(live):
+            async for chunk in live:
+                yield chunk
+
+    async def stream_live_mp4(self, channel: int, stream: str = "sub", ffmpeg: str = "ffmpeg") -> AsyncGenerator[bytes, None]:
+        """
+        Yield the live video (and audio) of a channel as fragmented mp4 data, received over Baichuan (cameras without RTSP, e.g. E1).
+        The live preview runs until the consumer stops iterating, the camera is then told to stop sending.
+        """
+        media = MediaStream()
+        async with aclosing(self._live_stream(channel, stream)) as chunks, aclosing(media.stream_mp4(chunks, ffmpeg, live=True)) as mp4_stream:
+            async for part in mp4_stream:
+                yield part
 
     @property
     def events_active(self) -> bool:
