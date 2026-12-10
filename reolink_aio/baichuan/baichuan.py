@@ -1903,7 +1903,9 @@ class Baichuan:
                     if not self.http_api._is_hub:
                         self.http_api._is_hub = self._dev_type == "homehub" or dev_type_info == "HOMEHUB"
 
-            data = get_keys_from_xml(dev_info, {"sleep": ("sleep", bool), "channelNum": ("channelNum", int), "analogChnNum": ("analogChnNum", int)})
+            data = get_keys_from_xml(
+                dev_info, {"sleep": ("sleep", bool), "channelNum": ("channelNum", int), "analogChnNum": ("analogChnNum", int), "binoType": ("binoType", int)}
+            )
             # privacy mode
             if "sleep" in data:
                 self._privacy_mode[0] = data["sleep"]
@@ -1925,6 +1927,9 @@ class Baichuan:
                     for ch in range(num_stream_channels):
                         self.http_api._stream_channels.append(ch)
                     self.http_api._is_dual_lens = not self.http_api._is_nvr and num_stream_channels > self.http_api._num_channels
+                if self.http_api._is_dual_lens and data.get("binoType") in (1, 3):
+                    self._lens_type.setdefault(0, {}).setdefault(None, "wide")
+                    self._lens_type.setdefault(1, {}).setdefault(None, "telephoto")
 
         if not self.http_api._enc_range:
             self._parse_stream_info(root)
