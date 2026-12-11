@@ -25,7 +25,7 @@ setup(name='reolink_aio',
       install_requires=[
         'aiohttp',
         'aiortsp',
-        'orjson',
+        'meteorjson',
         'pycryptodomex',
         'typing_extensions'
         ],

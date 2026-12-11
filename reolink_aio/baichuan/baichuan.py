@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any, Coroutine, Literal, overload
 from xml.etree import ElementTree as XML
 
 from Cryptodome.Cipher import AES
-from orjson import JSONDecodeError  # pylint: disable=no-name-in-module
-from orjson import loads as json_loads  # pylint: disable=no-name-in-module
+from meteorjson import JSONDecodeError  # pylint: disable=no-name-in-module
+from meteorjson import loads as json_loads  # pylint: disable=no-name-in-module
 
 from ..const import (
     AI_DETECT_CONVERSION,

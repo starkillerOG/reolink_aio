@@ -1,5 +1,5 @@
 aiohttp
 aiortsp
-orjson
+meteorjson
 pycryptodomex
 typing_extensions
