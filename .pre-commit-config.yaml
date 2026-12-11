@@ -1,3 +1,4 @@
+files: ^reolink_aio/
 repos:
   - repo: local
     hooks:
@@ -6,6 +7,10 @@ repos:
         entry: isort
         language: system
         types: [python]
+        args:
+            [
+              "--settings-path=reolink_aio",
+            ]
   - repo: local
     hooks:
       - id: black
@@ -13,6 +18,10 @@ repos:
         entry: black
         language: system
         types: [python]
+        args:
+            [
+              "--config=reolink_aio/pyproject.toml",
+            ]
   - repo: local
     hooks:
       - id: flake8
