@@ -2241,7 +2241,8 @@ class Baichuan:
                 if self.supported(channel, "pan_tilt", sub_channel):
                     coroutines.append(("ptz_position", (channel, sub_channel), self.get_ptz_position(channel, sub_channel)))
                 if sub_channel is not None:
-                    coroutines.append(("lens_type", (channel, sub_channel), self.get_lens_type(channel, sub_channel)))
+                    if (self.api_version("newIspCfg", channel) >> 19) & 1:  # bit 19: lens type info
+                        coroutines.append(("lens_type", (channel, sub_channel), self.get_lens_type(channel, sub_channel)))
                     if self.supported(channel, "ptz_guard", sub_channel):
                         coroutines.append(("ptz_guard", (channel, sub_channel), self.get_ptz_guard(channel, sub_channel)))
                     if self.supported(channel, "privacy_mask_basic"):
