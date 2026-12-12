@@ -3101,6 +3101,7 @@ class Host:
 
             self._sw_upload_progress[channel] = 2
 
+            online_err: ApiError | None = None
             if channel is None:
                 # Online Updgrade of channels not yet available
                 if self._new_online_firmware == 1:
@@ -3111,6 +3112,7 @@ class Host:
                         await self.wait_untill_firmware_update_complete(channel)
                         return
                     except ApiError as err:
+                        online_err = err
                         if err.rspCode == -30:  # same version
                             _LOGGER.debug(
                                 "Reolink device API could not find new firmware, "
@@ -3126,6 +3128,13 @@ class Host:
                     )
 
             self._sw_upload_progress[channel] = 3
+            available_update = self.firmware_update_available(channel)
+            if online_err is not None and (not isinstance(available_update, NewSoftwareVersion) or available_update.download_url is None):
+                raise ApiError(
+                    f"update_firmware: online upgrade of {self.camera_name(channel)} failed and no firmware is available "
+                    f"from the Reolink download center for direct upload: {online_err}",
+                    rspCode=online_err.rspCode,
+                ) from online_err
             await self.upload_firmware(channel)
         finally:
             self._updating = False
