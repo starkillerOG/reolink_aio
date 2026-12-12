@@ -1844,7 +1844,7 @@ class Host:
 
             for sub_ch in self.sub_channels(channel):
                 if self.supported(channel, "pan_tilt", sub_ch) or self.supported(channel, "zoom_basic", sub_ch):
-                    self._add_capability_once("ptz_stop", channel, sub_ch)
+                    self._add_capability("ptz_stop", channel, sub_ch)
 
             # DUAL LENS DUAL MOTION MODELS
             if channel not in self._channels and self.model not in DUAL_LENS_DUAL_MOTION_MODELS:
