@@ -2712,7 +2712,9 @@ class Host:
                     if self.supported(channel, "autotrack_stream"):
                         await self.get_rtsp_stream_source(channel, "autotrack_main")
                 # Check two way audio support from the RTSP describe response
-                if self._rtsp_backchannel.get(channel, True) and (
+                # The NVR does not pass the RTSP audio backchannel through to its
+                # channels, so never report two-way audio support for NVR channels.
+                if not self.is_nvr and self._rtsp_backchannel.get(channel, True) and (
                     self.api_version("talk", channel) > 0
                     or self.baichuan.api_version("ipcAudioTalk", channel) > 0
                     or (not self.is_nvr and self.baichuan.api_version("audioTalk") > 0)
