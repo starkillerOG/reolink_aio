@@ -330,7 +330,7 @@ class Host:
 
         ##############################################################################
         # Camera-level states
-        self._ai_detection_states: dict[int, dict[str, bool]] = {}
+        self._ai_detection_states: dict[tuple[int, int | None], dict[str, bool]] = {}  # (channel, sub_channel (None if no sub_channel)) -> AI type -> state
         self._visitor_states: dict[int, bool] = {}
 
         ##############################################################################
@@ -755,10 +755,10 @@ class Host:
         """Return the motion detection state (polled)."""
         return self._motion_detection_states.get((channel, sub_channel), False)
 
-    def ai_detected(self, channel: int, object_type: str) -> bool:
+    def ai_detected(self, channel: int, object_type: str, sub_channel: int | None = None) -> bool:
         """Return the AI object detection state (polled)."""
         ai_val = (
-            self._ai_detection_states.get(channel, {}).get(object_type)
+            self._ai_detection_states.get((channel, sub_channel), {}).get(object_type)
             or self.baichuan._ai_yolo_600.get(channel, {}).get(object_type)
             or self.baichuan._ai_yolo_696.get(channel, {}).get(object_type)
         )
@@ -766,7 +766,7 @@ class Host:
         if ai_val is None:
             key = AI_DETECT_CONVERSION.get(object_type, object_type)
             ai_val = (
-                self._ai_detection_states.get(channel, {}).get(key, False)
+                self._ai_detection_states.get((channel, sub_channel), {}).get(key, False)
                 or self.baichuan._ai_yolo_600.get(channel, {}).get(key, False)
                 or self.baichuan._ai_yolo_696.get(channel, {}).get(key, False)
             )
@@ -1872,7 +1872,7 @@ class Host:
 
             if self.baichuan.supported(channel, "ai_cry"):
                 self._ai_detection_support.setdefault(channel, {})["cry"] = True
-                self._ai_detection_states.setdefault(channel, {})["cry"] = False
+                self._ai_detection_states.setdefault((channel, None), {})["cry"] = False
 
             if self.is_nvr and self.camera_hardware_version(channel) != UNKNOWN and self.camera_model(channel) != UNKNOWN:
                 self._add_capability("firmware", channel)
@@ -2771,7 +2771,8 @@ class Host:
                 self._port,
                 channel,
             )
-            self._ai_detection_states[channel] = {}
+            for key in self._ai_detection_states.get((channel, None), {}):
+                self._ai_detection_states[(channel, None)][key] = False
             return None
         except NoDataError:
             _LOGGER.error(
@@ -2780,12 +2781,13 @@ class Host:
                 self._port,
                 channel,
             )
-            self._ai_detection_states[channel] = {}
+            for key in self._ai_detection_states.get((channel, None), {}):
+                self._ai_detection_states[(channel, None)][key] = False
             return None
 
         self.map_channel_json_response(json_data, channel)
 
-        return self._ai_detection_states.get(channel)
+        return self._ai_detection_states.get((channel, None))
 
     async def get_ai_state_all_ch(self) -> bool:
         """Fetch Ai and visitor state all channels at once (AI + visitor)."""
@@ -2857,7 +2859,8 @@ class Host:
                 channel,
             )
             self._motion_detection_states[(channel, None)] = False
-            self._ai_detection_states[channel] = {}
+            for key in self._ai_detection_states.get((channel, None), {}):
+                self._ai_detection_states[(channel, None)][key] = False
             return False
         except NoDataError:
             _LOGGER.error(
@@ -2867,7 +2870,8 @@ class Host:
                 channel,
             )
             self._motion_detection_states[(channel, None)] = False
-            self._ai_detection_states[channel] = {}
+            for key in self._ai_detection_states.get((channel, None), {}):
+                self._ai_detection_states[(channel, None)][key] = False
             return False
 
         self.map_channel_json_response(json_data, channel)
@@ -2907,7 +2911,8 @@ class Host:
             )
             for channel in self._channels:
                 self._motion_detection_states[(channel, None)] = False
-                self._ai_detection_states[channel] = {}
+                for key in self._ai_detection_states.get((channel, None), {}):
+                    self._ai_detection_states[(channel, None)][key] = False
             return False
         except NoDataError:
             _LOGGER.error(
@@ -2917,7 +2922,8 @@ class Host:
             )
             for channel in self._channels:
                 self._motion_detection_states[(channel, None)] = False
-                self._ai_detection_states[channel] = {}
+                for key in self._ai_detection_states.get((channel, None), {}):
+                    self._ai_detection_states[(channel, None)][key] = False
             return False
 
         try:
@@ -4068,7 +4074,7 @@ class Host:
                         _LOGGER.error("Host %s:%s: GetEvents response channel %s does not equal requested channel %s", self._host, self._port, response_channel, channel)
                         continue
                     if "ai" in data["value"]:
-                        self._ai_detection_states.setdefault(channel, {})
+                        self._ai_detection_states.setdefault((channel, None), {})
                         self._ai_detection_support.setdefault(channel, {})
                         # ai_detect = self.baichuan._ai_detect.setdefault(channel, {})
                         for key, value in data["value"]["ai"].items():
@@ -4087,8 +4093,8 @@ class Host:
                             supported: bool = value.get("support", 0) == 1
                             if not supported:
                                 continue
-                            self._ai_detection_states[channel][key] = supported and value.get("alarm_state", 0) == 1
-                            self._ai_detection_support[channel][key] = supported
+                            self._ai_detection_states[(channel, None)][key] = value.get("alarm_state", 0) == 1
+                            self._ai_detection_support[channel][key] = True
                         if "other" in data["value"]["ai"]:  # Battery cams use PIR detection with the "other" item
                             if data["value"]["ai"]["other"].get("support", 0) == 1:
                                 self._motion_detection_states[(channel, None)] = data["value"]["ai"]["other"]["alarm_state"] == 1
@@ -4115,7 +4121,7 @@ class Host:
                     self._ai_alarm_settings.setdefault(channel, {})[ai_type] = data["value"]["AiAlarm"]
 
                 elif data["cmd"] == "GetAiState":
-                    self._ai_detection_states.setdefault(channel, {})
+                    self._ai_detection_states.setdefault((channel, None), {})
                     self._ai_detection_support.setdefault(channel, {})
                     response_channel = data["value"].get("channel", channel)
                     if response_channel != channel:
@@ -4127,7 +4133,7 @@ class Host:
                             continue
 
                         if isinstance(value, int):  # compatibility with firmware < 3.0.0-494
-                            self._ai_detection_states[channel][key] = value == 1
+                            self._ai_detection_states[(channel, None)][key] = value == 1
                             self._ai_detection_support[channel][key] = True
                         else:
                             # from firmware 3.0.0.0-494 there is a new json structure:
@@ -4153,8 +4159,10 @@ class Host:
                             #     }
                             # ]
                             supported = value.get("support", 0) == 1
-                            self._ai_detection_states[channel][key] = supported and value.get("alarm_state", 0) == 1
-                            self._ai_detection_support[channel][key] = supported
+                            if not supported:
+                                continue
+                            self._ai_detection_states[(channel, None)][key] = value.get("alarm_state", 0) == 1
+                            self._ai_detection_support[channel][key] = True
 
                 elif data["cmd"] == "GetOsd":
                     response_channel = data["value"]["Osd"]["channel"]
@@ -7331,15 +7339,15 @@ class Host:
             elif rule == "MotionAlarm":
                 self._motion_detection_states[(channel, None)] = state
             elif rule == "FaceDetect":
-                self._ai_detection_states[channel]["face"] = state
+                self._ai_detection_states[(channel, None)]["face"] = state
             elif rule == "PeopleDetect":
-                self._ai_detection_states[channel]["people"] = state
+                self._ai_detection_states[(channel, None)]["people"] = state
             elif rule == "VehicleDetect":
-                self._ai_detection_states[channel]["vehicle"] = state
+                self._ai_detection_states[(channel, None)]["vehicle"] = state
             elif rule == "DogCatDetect":
-                self._ai_detection_states[channel]["dog_cat"] = state
+                self._ai_detection_states[(channel, None)]["dog_cat"] = state
             elif rule == "Package":
-                self._ai_detection_states[channel]["package"] = state
+                self._ai_detection_states[(channel, None)]["package"] = state
             elif rule == "Visitor":
                 self._visitor_states[channel] = state
 

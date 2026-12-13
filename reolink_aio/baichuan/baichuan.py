@@ -911,13 +911,13 @@ class Baichuan:
                         if not self._events_active and self._subscribed:
                             self._events_active = True
 
+                        sub_str = f" sub channel {sub_ch}" if sub_ch is not None else ""
                         motion_state = False
                         if states is not None:
                             motion_state = "MD" in states
                             visitor_state = "visitor" in states
                             tamper_state = "tamper" in states
                             if _LOGGER.isEnabledFor(logging.DEBUG):
-                                sub_str = f" sub channel {sub_ch}" if sub_ch is not None else ""
                                 if motion_state != self.http_api._motion_detection_states.get((channel, sub_ch), motion_state):
                                     _LOGGER.debug("Reolink %s TCP event channel %s%s, motion: %s", self.http_api.nvr_name, channel, sub_str, motion_state)
                                 if visitor_state != self.http_api._visitor_states.get(channel, visitor_state):
@@ -929,11 +929,22 @@ class Baichuan:
                             self._tamper_states[channel] = tamper_state
 
                         if ai_types is not None:
-                            for ai_type_key in self.http_api._ai_detection_states.get(channel, {}):
+                            ai_states = self.http_api._ai_detection_states.get((channel, sub_ch), {})
+                            for ai_type_key in ai_states:
                                 ai_state = ai_type_key in ai_types
-                                if ai_state != self.http_api._ai_detection_states[channel][ai_type_key]:
-                                    _LOGGER.debug("Reolink %s TCP event channel %s, %s: %s", self.http_api.nvr_name, channel, ai_type_key, ai_state)
-                                self.http_api._ai_detection_states[channel][ai_type_key] = ai_state
+                                if ai_state != ai_states[ai_type_key]:
+                                    _LOGGER.debug("Reolink %s TCP event channel %s%s, %s: %s", self.http_api.nvr_name, channel, sub_str, ai_type_key, ai_state)
+                                ai_states[ai_type_key] = ai_state
+
+                            if sub_ch is not None:
+                                # the channel as a whole has an AI detection if any of its sub channels has that AI detection
+                                ch_ai_states = self.http_api._ai_detection_states.get((channel, None), {})
+                                for ai_type_key in ch_ai_states:
+                                    ch_ai_states[ai_type_key] = any(
+                                        self.http_api._ai_detection_states.get((channel, sub), {}).get(ai_type_key, False)
+                                        for sub in self.http_api.sub_channels(channel)
+                                        if sub is not None
+                                    )
 
                             if not motion_state:
                                 self.http_api._motion_detection_states[(channel, sub_ch)] = "other" in ai_types
@@ -942,9 +953,9 @@ class Baichuan:
                             for ai_type in ai_type_list:
                                 if ai_type in ("none", "other"):
                                     continue
-                                if ai_type not in self.http_api._ai_detection_states.get(channel, {}) and f"TCP_event_unknown_{ai_type}" not in self._log_once:
+                                if ai_type not in ai_states and f"TCP_event_unknown_{ai_type}" not in self._log_once:
                                     self._log_once.add(f"TCP_event_unknown_{ai_type}")
-                                    _LOGGER.warning("Reolink %s TCP event channel %s, received unknown event %s", self.http_api.nvr_name, channel, ai_type)
+                                    _LOGGER.warning("Reolink %s TCP event channel %s%s, received unknown event %s", self.http_api.nvr_name, channel, sub_str, ai_type)
 
                         if sub_ch is not None:
                             # the channel as a whole has motion if any of its sub channels has motion
@@ -2318,16 +2329,12 @@ class Baichuan:
             aiVersion = self.api_version("aitype", channel)
             if (aiVersion >> 1) & 1:  # 2th bit (2), shift 1
                 self.http_api._ai_detection_support.setdefault(channel, {})["people"] = True
-                self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("people", False)
             if (aiVersion >> 2) & 1:  # 3th bit (4), shift 2
                 self.http_api._ai_detection_support.setdefault(channel, {})["vehicle"] = True
-                self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("vehicle", False)
             if (aiVersion >> 3) & 1:  # 4th bit (8), shift 3
                 self.http_api._ai_detection_support.setdefault(channel, {})["face"] = True
-                self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("face", False)
             if (aiVersion >> 4) & 1:  # 5th bit (16), shift 4
                 self.http_api._ai_detection_support.setdefault(channel, {})["dog_cat"] = True
-                self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("dog_cat", False)
             if (aiVersion >> 6) & 1:  # 7th bit (64), shift 6
                 self._add_capability("motion_detection", channel)  # other detection (PIR)
                 self.http_api._motion_detection_states.setdefault((channel, None), False)
@@ -2341,16 +2348,20 @@ class Baichuan:
                 self._add_capability("auto_track_limit", channel)
             if (aiVersion >> 17) & 1:  # 18th bit (131072), shift 17
                 self.http_api._ai_detection_support.setdefault(channel, {})["package"] = True
-                self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("package", False)
             if (aiVersion >> 23) & 1:  # 24th bit (8388608), shift 23 Yolo World
                 self.http_api._ai_detection_support.setdefault(channel, {})["package"] = True
-                self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("package", False)
                 self._add_capability("ai_non-motor vehicle", channel)
                 self._add_capability("ai_yolo", channel)
                 if (self.api_version("aiAnimalType", channel) >> 1) & 1:  # 2th bit (2), shift 1
                     self._add_capability("ai_yolo_type", channel)
             if (aiVersion >> 25) & 1:  # bit 25
                 self._add_capability("tamper", channel)
+
+            for sub_ch in self.http_api.sub_channels(channel):  # includes None for the channel as a whole
+                aiVersion = self.api_version("aitype", channel, sub_ch)
+                for bit, ai_type in ((1, "people"), (2, "vehicle"), (3, "face"), (4, "dog_cat"), (17, "package"), (23, "package")):
+                    if (aiVersion >> bit) & 1:
+                        self.http_api._ai_detection_states.setdefault((channel, sub_ch), {}).setdefault(ai_type, False)
 
             ledVersion = self.api_version("ledCtrl", channel)
             if (ledVersion >> 0) & 1:  # 1th bit (1), shift 0
