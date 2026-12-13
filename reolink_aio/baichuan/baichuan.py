@@ -634,6 +634,13 @@ class Baichuan:
         payload_offset = int.from_bytes(data[20:24], byteorder="little") if len_header == 24 else None
         payload_queue = self._payload_queue.get((cmd_id, mess_id))
 
+        if mess_id == 0 and self._payload_queue and payload_queue is None:
+            # some cameras (Argus PT) send the payload messages with mess_id 0 instead of the mess_id of the request,
+            # only match if there is exactly one pending payload request for this cmd_id
+            queues = [queue for (queue_cmd_id, _), queue in self._payload_queue.items() if queue_cmd_id == cmd_id]
+            if len(queues) == 1:
+                payload_queue = queues[0]
+
         if payload_queue is not None and payload_offset == 0 and len(data) > len_header:
             # unencrypted payload stream without extension (payload offset 0 in the header)
             rec_body = ""
