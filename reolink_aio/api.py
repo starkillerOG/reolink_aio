@@ -755,7 +755,7 @@ class Host:
         """Return the motion detection state (polled)."""
         return self._motion_detection_states.get((channel, sub_channel), False)
 
-    def ai_detected(self, channel: int, object_type: str, sub_channel: int | None = None) -> bool:
+    def ai_detected(self, object_type: str, channel: int, sub_channel: int | None = None) -> bool:
         """Return the AI object detection state (polled)."""
         ai_val = (
             self._ai_detection_states.get((channel, sub_channel), {}).get(object_type)
