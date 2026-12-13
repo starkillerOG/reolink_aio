@@ -325,7 +325,7 @@ class Host:
 
         ##############################################################################
         # States
-        self._motion_detection_states: dict[int, bool] = {}
+        self._motion_detection_states: dict[tuple[int, int | None], bool] = {}  # (channel, sub_channel (None if no sub_channel)) -> state
         self._ai_detection_support: dict[int, dict[str, bool]] = {}
 
         ##############################################################################
@@ -751,9 +751,9 @@ class Host:
         """Wether or not the camera is a doorbell"""
         return self._is_doorbell.get(channel, False)
 
-    def motion_detected(self, channel: int) -> bool:
+    def motion_detected(self, channel: int, sub_channel: int | None = None) -> bool:
         """Return the motion detection state (polled)."""
-        return self._motion_detection_states.get(channel, False)
+        return self._motion_detection_states.get((channel, sub_channel), False)
 
     def ai_detected(self, channel: int, object_type: str) -> bool:
         """Return the AI object detection state (polled)."""
@@ -1850,7 +1850,7 @@ class Host:
             if channel not in self._channels and self.model not in DUAL_LENS_DUAL_MOTION_MODELS:
                 continue
 
-            if channel in self._motion_detection_states:
+            if (channel, None) in self._motion_detection_states:
                 self._add_capability("motion_detection", channel)
 
             if self.api_version("supportAiAnimal", channel) and self.ai_supported(channel, PET_DETECTION_TYPE):
@@ -2740,7 +2740,7 @@ class Host:
                 self._port,
                 channel,
             )
-            self._motion_detection_states[channel] = False
+            self._motion_detection_states[(channel, None)] = False
             return False
         except NoDataError:
             _LOGGER.error(
@@ -2749,12 +2749,12 @@ class Host:
                 self._port,
                 channel,
             )
-            self._motion_detection_states[channel] = False
+            self._motion_detection_states[(channel, None)] = False
             return False
 
         self.map_channel_json_response(json_data, channel)
 
-        return self._motion_detection_states.get(channel)
+        return self._motion_detection_states.get((channel, None))
 
     async def get_ai_state(self, channel: int) -> Optional[dict[str, bool]]:
         if channel not in self._channels:
@@ -2856,7 +2856,7 @@ class Host:
                 self._port,
                 channel,
             )
-            self._motion_detection_states[channel] = False
+            self._motion_detection_states[(channel, None)] = False
             self._ai_detection_states[channel] = {}
             return False
         except NoDataError:
@@ -2866,13 +2866,13 @@ class Host:
                 self._port,
                 channel,
             )
-            self._motion_detection_states[channel] = False
+            self._motion_detection_states[(channel, None)] = False
             self._ai_detection_states[channel] = {}
             return False
 
         self.map_channel_json_response(json_data, channel)
 
-        return self._motion_detection_states.get(channel)
+        return self._motion_detection_states.get((channel, None))
 
     async def get_motion_state_all_ch(self) -> bool:
         """Fetch All motions states of all channels at once (regular + AI + visitor)."""
@@ -2906,7 +2906,7 @@ class Host:
                 str(err),
             )
             for channel in self._channels:
-                self._motion_detection_states[channel] = False
+                self._motion_detection_states[(channel, None)] = False
                 self._ai_detection_states[channel] = {}
             return False
         except NoDataError:
@@ -2916,7 +2916,7 @@ class Host:
                 self._port,
             )
             for channel in self._channels:
-                self._motion_detection_states[channel] = False
+                self._motion_detection_states[(channel, None)] = False
                 self._ai_detection_states[channel] = {}
             return False
 
@@ -4091,10 +4091,10 @@ class Host:
                             self._ai_detection_support[channel][key] = supported
                         if "other" in data["value"]["ai"]:  # Battery cams use PIR detection with the "other" item
                             if data["value"]["ai"]["other"].get("support", 0) == 1:
-                                self._motion_detection_states[channel] = data["value"]["ai"]["other"]["alarm_state"] == 1
+                                self._motion_detection_states[(channel, None)] = data["value"]["ai"]["other"]["alarm_state"] == 1
                     if "md" in data["value"]:
                         if data["value"]["md"].get("support", 1) == 1:  # Battery cams use PIR detection with the "other" item
-                            self._motion_detection_states[channel] = data["value"]["md"]["alarm_state"] == 1
+                            self._motion_detection_states[(channel, None)] = data["value"]["md"]["alarm_state"] == 1
                     if "visitor" in data["value"]:
                         value = data["value"]["visitor"]
                         supported = value.get("support", 0) == 1
@@ -4102,7 +4102,7 @@ class Host:
                         self._is_doorbell[channel] = supported
 
                 elif data["cmd"] == "GetMdState":
-                    self._motion_detection_states[channel] = data["value"]["state"] == 1
+                    self._motion_detection_states[(channel, None)] = data["value"]["state"] == 1
 
                 elif data["cmd"] == "GetAlarm":
                     self._md_alarm_settings[channel] = data["value"]["Alarm"]
@@ -7327,9 +7327,9 @@ class Host:
             _LOGGER.debug("Reolink %s ONVIF event channel %s, %s: %s", self.nvr_name, channel, rule, state)
 
             if rule == "Motion":
-                self._motion_detection_states[channel] = state
+                self._motion_detection_states[(channel, None)] = state
             elif rule == "MotionAlarm":
-                self._motion_detection_states[channel] = state
+                self._motion_detection_states[(channel, None)] = state
             elif rule == "FaceDetect":
                 self._ai_detection_states[channel]["face"] = state
             elif rule == "PeopleDetect":

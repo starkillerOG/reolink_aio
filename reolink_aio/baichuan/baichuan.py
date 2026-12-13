@@ -783,6 +783,15 @@ class Baichuan:
             return None
         return channel
 
+    def _get_sub_channel_from_xml_element(
+        self, xml_element: XML.Element, key: str = "channelId", sub_key: str = "subChannel", check: bool = True
+    ) -> tuple[int | None, int | None]:
+        channel = self._get_channel_from_xml_element(xml_element, key, check)
+        sub_ch = get_value_from_xml(xml_element, sub_key, int)
+        if check and (channel is None or sub_ch not in self.http_api.sub_channels(channel)):
+            return (channel, None)
+        return (channel, sub_ch)
+
     def _uid_xml(self, channel: int, cmd: str) -> str:
         """Return the uid xml element of a channel, empty when the UID is unknown (kit cameras connected to a NVR without UID)"""
         uid = self.http_api.camera_uid(channel).split("_")[0]
@@ -891,7 +900,7 @@ class Baichuan:
         elif cmd_id == 33:  # Motion/AI/Visitor/Tamper event | DayNightEvent
             for event_list in root:
                 for event in event_list:
-                    channel = self._get_channel_from_xml_element(event)
+                    channel, sub_ch = self._get_sub_channel_from_xml_element(event)
                     if channel is None:
                         continue
                     channels.add(channel)
@@ -907,13 +916,15 @@ class Baichuan:
                             motion_state = "MD" in states
                             visitor_state = "visitor" in states
                             tamper_state = "tamper" in states
-                            if motion_state != self.http_api._motion_detection_states.get(channel, motion_state):
-                                _LOGGER.debug("Reolink %s TCP event channel %s, motion: %s", self.http_api.nvr_name, channel, motion_state)
-                            if visitor_state != self.http_api._visitor_states.get(channel, visitor_state):
-                                _LOGGER.debug("Reolink %s TCP event channel %s, visitor: %s", self.http_api.nvr_name, channel, visitor_state)
-                            if tamper_state != self._tamper_states.get(channel, False):
-                                _LOGGER.debug("Reolink %s TCP event channel %s, tamper: %s", self.http_api.nvr_name, channel, tamper_state)
-                            self.http_api._motion_detection_states[channel] = motion_state
+                            if _LOGGER.isEnabledFor(logging.DEBUG):
+                                sub_str = f" sub channel {sub_ch}" if sub_ch is not None else ""
+                                if motion_state != self.http_api._motion_detection_states.get((channel, sub_ch), motion_state):
+                                    _LOGGER.debug("Reolink %s TCP event channel %s%s, motion: %s", self.http_api.nvr_name, channel, sub_str, motion_state)
+                                if visitor_state != self.http_api._visitor_states.get(channel, visitor_state):
+                                    _LOGGER.debug("Reolink %s TCP event channel %s, visitor: %s", self.http_api.nvr_name, channel, visitor_state)
+                                if tamper_state != self._tamper_states.get(channel, False):
+                                    _LOGGER.debug("Reolink %s TCP event channel %s, tamper: %s", self.http_api.nvr_name, channel, tamper_state)
+                            self.http_api._motion_detection_states[(channel, sub_ch)] = motion_state
                             self.http_api._visitor_states[channel] = visitor_state
                             self._tamper_states[channel] = tamper_state
 
@@ -925,7 +936,7 @@ class Baichuan:
                                 self.http_api._ai_detection_states[channel][ai_type_key] = ai_state
 
                             if not motion_state:
-                                self.http_api._motion_detection_states[channel] = "other" in ai_types
+                                self.http_api._motion_detection_states[(channel, sub_ch)] = "other" in ai_types
 
                             ai_type_list = ai_types.split(",")
                             for ai_type in ai_type_list:
@@ -934,6 +945,12 @@ class Baichuan:
                                 if ai_type not in self.http_api._ai_detection_states.get(channel, {}) and f"TCP_event_unknown_{ai_type}" not in self._log_once:
                                     self._log_once.add(f"TCP_event_unknown_{ai_type}")
                                     _LOGGER.warning("Reolink %s TCP event channel %s, received unknown event %s", self.http_api.nvr_name, channel, ai_type)
+
+                        if sub_ch is not None:
+                            # the channel as a whole has motion if any of its sub channels has motion
+                            self.http_api._motion_detection_states[(channel, None)] = any(
+                                self.http_api._motion_detection_states.get((channel, sub), False) for sub in self.http_api.sub_channels(channel) if sub is not None
+                            )
 
                         # reset all smart AI events to False
                         for smart_type_dict in self._ai_detect.get(channel, {}).values():
@@ -1632,7 +1649,7 @@ class Baichuan:
                 cmd_ids.add(33)
             elif reason == "pir":
                 _LOGGER.debug("Reolink %s webhook event, motion: True", self.http_api.nvr_name)
-                self.http_api._motion_detection_states[channel] = True
+                self.http_api._motion_detection_states[(channel, None)] = True
                 cmd_ids.add(33)
             elif reason not in {None, "network", "other"} and f"Webhook_wake_reason_{reason}" not in self._log_once:
                 self._log_once.add(f"Webhook_wake_reason_{reason}")
@@ -2296,7 +2313,7 @@ class Baichuan:
 
             if self.api_version("motion", channel, no_key_return=1) > 0:
                 self._add_capability("motion_detection", channel)
-                self.http_api._motion_detection_states.setdefault(channel, False)
+                self.http_api._motion_detection_states.setdefault((channel, None), False)
 
             aiVersion = self.api_version("aitype", channel)
             if (aiVersion >> 1) & 1:  # 2th bit (2), shift 1
@@ -2313,7 +2330,7 @@ class Baichuan:
                 self.http_api._ai_detection_states.setdefault(channel, {}).setdefault("dog_cat", False)
             if (aiVersion >> 6) & 1:  # 7th bit (64), shift 6
                 self._add_capability("motion_detection", channel)  # other detection (PIR)
-                self.http_api._motion_detection_states.setdefault(channel, False)
+                self.http_api._motion_detection_states.setdefault((channel, None), False)
             if (aiVersion >> 7) & 1 or (aiVersion >> 22) & 1:  # bit 7 or 22
                 coroutines.append(("GetAiCfg", channel, self.GetAiCfg(channel)))
             if (aiVersion >> 8) & 1:  # 9th bit (256), shift 8
