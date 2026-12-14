@@ -4054,7 +4054,7 @@ class Host:
                         continue
                     if "ai" in data["value"]:
                         self._ai_detection_states.setdefault((channel, None), {})
-                        # ai_detect = self.baichuan._ai_detect.setdefault(channel, {})
+                        # ai_detect = self.baichuan._ai_detect.setdefault((channel, None), {})
                         for key, value in data["value"]["ai"].items():
                             if isinstance(value, list):  # smart AI
                                 # The state can hang for at least crossline on the

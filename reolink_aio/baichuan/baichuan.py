@@ -221,7 +221,7 @@ class Baichuan:
         self._ptz_patrol_cruising: dict[int, dict[int | None, bool | None]] = {}  # channel -> sub_channel (None if no sub_channel) -> cruising
         self._lens_type: dict[int, dict[int | None, str]] = {}  # channel -> sub_channel -> lens type
         self._privacy_mode: dict[int, bool] = {}
-        self._ai_detect: dict[int, dict[str, dict[int, dict[str, Any]]]] = {}
+        self._ai_detect: dict[tuple[int, int | None], dict[str, dict[int, dict[str, Any]]]] = {}
         self._tamper_states: dict[int, bool] = {}
         self._tamper_enabled: dict[int, bool] = {}
         self._hardwired_chime_settings: dict[int, dict[str, str | int]] = {}
@@ -964,7 +964,7 @@ class Baichuan:
                             )
 
                         # reset all smart AI events to False
-                        for smart_type_dict in self._ai_detect.get(channel, {}).values():
+                        for smart_type_dict in self._ai_detect.get((channel, sub_ch), {}).values():
                             for smart_ai_dict in smart_type_dict.values():
                                 ai_type_set = AI_DETECTS.intersection(smart_ai_dict)
                                 for ai_type in ai_type_set:
@@ -976,7 +976,7 @@ class Baichuan:
                                 smart_type = get_value_from_xml(smart_ai, "type")
                                 if smart_type is None:
                                     continue
-                                smart_ai_locs = self._ai_detect.setdefault(channel, {}).setdefault(smart_type, {})
+                                smart_ai_locs = self._ai_detect.setdefault((channel, sub_ch), {}).setdefault(smart_type, {})
                                 sub_list = smart_ai.findall("subList")
                                 index_bit_ob = smart_ai.find("index")
                                 if index_bit_ob is not None and index_bit_ob.text is not None:
@@ -989,7 +989,9 @@ class Baichuan:
                                         smart_ai_dict = smart_ai_locs.setdefault(location, {})
                                         smart_ai_dict["state"] = detected
                                         if not sub_list and detected:
-                                            _LOGGER.debug("Reolink %s TCP event channel %s, %s location %s detected", self.http_api.nvr_name, channel, smart_type, location)
+                                            _LOGGER.debug(
+                                                "Reolink %s TCP event channel %s%s, %s location %s detected", self.http_api.nvr_name, channel, sub_str, smart_type, location
+                                            )
                                             for ai_type in AI_DETECTS.intersection(smart_ai_dict):
                                                 smart_ai_dict[ai_type] = True
                                         loop_bit <<= 1
@@ -1000,7 +1002,9 @@ class Baichuan:
                                         continue
                                     location = int(location_ob.text)
                                     if ai_type_ob is None or ai_type_ob.text is None:
-                                        _LOGGER.debug("Reolink %s TCP event channel %s, %s location %s detected", self.http_api.nvr_name, channel, smart_type, location)
+                                        _LOGGER.debug(
+                                            "Reolink %s TCP event channel %s%s, %s location %s detected", self.http_api.nvr_name, channel, sub_str, smart_type, location
+                                        )
                                         smart_ai_dict = smart_ai_locs.setdefault(location, {})
                                         smart_ai_dict["state"] = True
                                         for ai_type in AI_DETECTS.intersection(smart_ai_dict):
@@ -1009,7 +1013,13 @@ class Baichuan:
                                     ai_type = ai_type_ob.text
                                     smart_ai_locs.setdefault(location, {})[ai_type] = True
                                     _LOGGER.debug(
-                                        "Reolink %s TCP event channel %s, %s location %s detected %s", self.http_api.nvr_name, channel, smart_type, location, ai_type
+                                        "Reolink %s TCP event channel %s%s, %s location %s detected %s",
+                                        self.http_api.nvr_name,
+                                        channel,
+                                        sub_str,
+                                        smart_type,
+                                        location,
+                                        ai_type,
                                     )
 
                     elif event.tag == "DayNightEvent":
@@ -1696,7 +1706,7 @@ class Baichuan:
             location = get_value_from_xml(item, "location", int)
             if location is None:
                 continue
-            smart_ai = self._ai_detect.setdefault(channel, {}).setdefault(smart_type, {}).setdefault(location, {})
+            smart_ai = self._ai_detect.setdefault((channel, None), {}).setdefault(smart_type, {}).setdefault(location, {})
             smart_ai["name"] = get_value_from_xml(item, "name", str)
             smart_ai["sensitivity"] = get_value_from_xml(item, "sesensitivity", int)
             if (delay := get_value_from_xml(item, "stayTime", int)) is not None:
@@ -2462,19 +2472,19 @@ class Baichuan:
                 if cmd_id == 483:  # hardwired chime
                     self._add_capability("hardwired_chime", channel)
                 if cmd_id == 527:  # crossline detection
-                    self._add_capability("ai_crossline", channel)
+                    self._add_capability_smart_ai("ai_crossline", channel, 1)
                     self._parse_xml(cmd_id, result)
                 elif cmd_id == 529:  # intrusion detection
-                    self._add_capability("ai_intrusion", channel)
+                    self._add_capability_smart_ai("ai_intrusion", channel, 2)
                     self._parse_xml(cmd_id, result)
                 elif cmd_id == 531:  # linger detection
-                    self._add_capability("ai_linger", channel)
+                    self._add_capability_smart_ai("ai_linger", channel, 3)
                     self._parse_xml(cmd_id, result)
                 elif cmd_id == 549:  # forgotten item
-                    self._add_capability("ai_forgotten_item", channel)
+                    self._add_capability_smart_ai("ai_forgotten_item", channel, 4)
                     self._parse_xml(cmd_id, result)
                 elif cmd_id == 551:  # taken item
-                    self._add_capability("ai_taken_item", channel)
+                    self._add_capability_smart_ai("ai_taken_item", channel, 5)
                     self._parse_xml(cmd_id, result)
                 elif cmd_id == 655:  # aiExtendRecord
                     self._add_capability("post_rec_ai", channel)
@@ -2544,6 +2554,12 @@ class Baichuan:
             self._add_capability_once(capability, channel, sub_channel)
             return
         ch_caps[sub_channel].add(capability)
+
+    def _add_capability_smart_ai(self, capability: str, channel: int, bit: int):
+        """Add a smart AI capability flag to the sub_channels that support it, or to the channel as a whole (sub_channel None)."""
+        for sub_ch in self.http_api.sub_channels(channel):  # includes None for the channel as a whole
+            if (self.api_version("smartAI", channel, sub_ch) >> bit) & 1:
+                self._add_capability_sub(capability, channel, sub_ch)
 
     def _add_capability_once(self, capability: str, channel: int | None = None, sub_channel: int | None = None):
         """Add a capability flag, but make sure it only gets added to at most 1 channel for dual lens cameras."""
@@ -2745,15 +2761,15 @@ class Baichuan:
                 coroutines.append(self.GetAudioNoise(channel))
 
             if self.http_api.is_battery:
-                if self.supported(channel, "ai_crossline") and inc_cmd("527", channel):
+                if self.http_api.supported(channel, "ai_crossline", any_sub=True) and inc_cmd("527", channel):
                     coroutines.append(self._send_and_parse(527, channel))
-                if self.supported(channel, "ai_intrusion") and inc_cmd("529", channel):
+                if self.http_api.supported(channel, "ai_intrusion", any_sub=True) and inc_cmd("529", channel):
                     coroutines.append(self._send_and_parse(529, channel))
-                if self.supported(channel, "ai_linger") and inc_cmd("531", channel):
+                if self.http_api.supported(channel, "ai_linger", any_sub=True) and inc_cmd("531", channel):
                     coroutines.append(self._send_and_parse(531, channel))
-                if self.supported(channel, "ai_forgotten_item") and inc_cmd("549", channel):
+                if self.http_api.supported(channel, "ai_forgotten_item", any_sub=True) and inc_cmd("549", channel):
                     coroutines.append(self._send_and_parse(549, channel))
-                if self.supported(channel, "ai_taken_item") and inc_cmd("551", channel):
+                if self.http_api.supported(channel, "ai_taken_item", any_sub=True) and inc_cmd("551", channel):
                     coroutines.append(self._send_and_parse(551, channel))
 
         # chimes
@@ -5102,29 +5118,29 @@ class Baichuan:
         return self._tamper_enabled.get(channel, False)
 
     def smart_type_list(self, channel: int) -> list[str]:
-        return list(self._ai_detect.get(channel, {}).keys())
+        return list(self._ai_detect.get((channel, None), {}).keys())
 
     def smart_location_list(self, channel: int, smart_type: str) -> list[int]:
-        return list(self._ai_detect.get(channel, {}).get(smart_type, {}).keys())
+        return list(self._ai_detect.get((channel, None), {}).get(smart_type, {}).keys())
 
     def smart_ai_type_list(self, channel: int, smart_type: str, location: int) -> list[str]:
-        smart_ai = self._ai_detect.get(channel, {}).get(smart_type, {}).get(location, {})
+        smart_ai = self._ai_detect.get((channel, None), {}).get(smart_type, {}).get(location, {})
         return list(AI_DETECTS.intersection(smart_ai))
 
     def smart_ai_name(self, channel: int, smart_type: str, location: int) -> str:
-        return self._ai_detect.get(channel, {}).get(smart_type, {}).get(location, {}).get("name", UNKNOWN)
+        return self._ai_detect.get((channel, None), {}).get(smart_type, {}).get(location, {}).get("name", UNKNOWN)
 
     def smart_ai_index(self, channel: int, smart_type: str, location: int) -> int:
-        return self._ai_detect.get(channel, {}).get(smart_type, {}).get(location, {}).get("index", 0)
+        return self._ai_detect.get((channel, None), {}).get(smart_type, {}).get(location, {}).get("index", 0)
 
     def smart_ai_sensitivity(self, channel: int, smart_type: str, location: int) -> int:
-        return self._ai_detect.get(channel, {}).get(smart_type, {}).get(location, {}).get("sensitivity", 0)
+        return self._ai_detect.get((channel, None), {}).get(smart_type, {}).get(location, {}).get("sensitivity", 0)
 
     def smart_ai_delay(self, channel: int, smart_type: str, location: int) -> int:
-        return self._ai_detect.get(channel, {}).get(smart_type, {}).get(location, {}).get("delay", 0)
+        return self._ai_detect.get((channel, None), {}).get(smart_type, {}).get(location, {}).get("delay", 0)
 
-    def smart_ai_state(self, channel: int, smart_type: str, location: int, ai_type: str = "state") -> bool:
-        return self._ai_detect.get(channel, {}).get(smart_type, {}).get(location, {}).get(ai_type, False)
+    def smart_ai_state(self, channel: int, smart_type: str, location: int, ai_type: str = "state", sub_channel: int | None = None) -> bool:
+        return self._ai_detect.get((channel, sub_channel), {}).get(smart_type, {}).get(location, {}).get(ai_type, False)
 
     def ai_detect_type(self, channel: int, object_type: str) -> str | None:
         val = self._ai_yolo_sub_type.get(channel, {}).get(object_type)
