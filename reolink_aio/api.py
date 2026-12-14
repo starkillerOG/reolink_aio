@@ -773,17 +773,6 @@ class Host:
         """Return the visitor detection state (polled)."""
         return self._visitor_states.get(channel, False)
 
-    def ai_supported(self, channel: int, object_type: Optional[str] = None) -> bool:
-        """Return if the AI object type detection is supported or not."""
-        ai_states = self._ai_detection_states.get((channel, None))
-        if not ai_states:
-            return False
-
-        if object_type is not None:
-            return object_type in ai_states
-
-        return True
-
     def ai_supported_types(self, channel: int) -> list[str]:
         """Return a list of supported AI types."""
         return [key for key in self._ai_detection_states.get((channel, None), {}) if key != "other"]
@@ -1843,6 +1832,7 @@ class Host:
                 self._add_capability("visitor", channel)
 
             for key in self._ai_detection_states.get((channel, None), {}):
+                self._add_capability("ai", channel)
                 self._add_capability(f"ai_{key}", channel)
 
             if self.api_version("supportAiAnimal", channel) and self.supported(channel, "ai_dog_cat"):
@@ -1857,6 +1847,7 @@ class Host:
 
             if self.baichuan.supported(channel, "ai_cry"):
                 self._ai_detection_states.setdefault((channel, None), {})["cry"] = False
+                self._add_capability("ai", channel)
 
             if self.is_nvr and self.camera_hardware_version(channel) != UNKNOWN and self.camera_model(channel) != UNKNOWN:
                 self._add_capability("firmware", channel)
@@ -2291,7 +2282,7 @@ class Host:
             else:
                 if self.supported(channel, "motion_detection"):
                     ch_body.append({"cmd": "GetMdState", "action": 0, "param": {"channel": channel}})
-                if self.ai_supported(channel):
+                if self.supported(channel, "ai"):
                     ch_body.append({"cmd": "GetAiState", "action": 0, "param": {"channel": channel}})
 
             if self.supported(channel, "ir_lights") and inc_cmd("GetIrLights", channel) and not inc_cmd("208", channel):
@@ -2781,7 +2772,7 @@ class Host:
             if self.api_version("GetEvents") >= 1:
                 ch_body = [{"cmd": "GetEvents", "action": 0, "param": {"channel": channel}}]
             else:
-                if not self.ai_supported(channel):
+                if not self.supported(channel, "ai"):
                     continue
                 ch_body = [{"cmd": "GetAiState", "action": 0, "param": {"channel": channel}}]
             body.extend(ch_body)
@@ -2830,7 +2821,7 @@ class Host:
             body = [{"cmd": "GetEvents", "action": 0, "param": {"channel": channel}}]
         else:
             body = [{"cmd": "GetMdState", "action": 0, "param": {"channel": channel}}]
-            if self.ai_supported(channel):
+            if self.supported(channel, "ai"):
                 body.append({"cmd": "GetAiState", "action": 0, "param": {"channel": channel}})
 
         try:
@@ -2871,7 +2862,7 @@ class Host:
                 ch_body = [{"cmd": "GetEvents", "action": 0, "param": {"channel": channel}}]
             else:
                 ch_body = [{"cmd": "GetMdState", "action": 0, "param": {"channel": channel}}]
-                if self.ai_supported(channel):
+                if self.supported(channel, "ai"):
                     ch_body.append({"cmd": "GetAiState", "action": 0, "param": {"channel": channel}})
             body.extend(ch_body)
             channels.extend([channel] * len(ch_body))
@@ -7334,7 +7325,7 @@ class Host:
                 _LOGGER.error("Could not poll motion state after receiving ONVIF event without any known events")
             return None
 
-        if self._onvif_only_motion[sub_type] and any(self.ai_supported(ch) for ch in event_channels):
+        if self._onvif_only_motion[sub_type] and any(self.supported(ch, "ai") for ch in event_channels):
             # Poll all other states since not all cameras have rich notifications including the specific events
             if f"ONVIF_only_motion_{sub_type}" not in self._log_once:
                 self._log_once.add(f"ONVIF_only_motion_{sub_type}")
