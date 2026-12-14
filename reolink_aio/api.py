@@ -98,9 +98,9 @@ LONG_POLL_TIMEOUT = 5  # minutes
 
 MOTION_DETECTION_TYPE = "motion"
 FACE_DETECTION_TYPE = "face"
-PERSON_DETECTION_TYPE = "person"
+PERSON_DETECTION_TYPE = "people"
 VEHICLE_DETECTION_TYPE = "vehicle"
-PET_DETECTION_TYPE = "pet"
+PET_DETECTION_TYPE = "dog_cat"
 VISITOR_DETECTION_TYPE = "visitor"
 PACKAGE_DETECTION_TYPE = "package"
 
@@ -780,9 +780,7 @@ class Host:
             return False
 
         if object_type is not None:
-            return (
-                object_type in ai_states or (object_type == PERSON_DETECTION_TYPE and "people" in ai_states) or (object_type == PET_DETECTION_TYPE and "dog_cat" in ai_states)
-            )
+            return object_type in ai_states
 
         return True
 
@@ -1841,14 +1839,14 @@ class Host:
             if (channel, None) in self._motion_detection_states:
                 self._add_capability("motion_detection", channel)
 
-            if self.api_version("supportAiAnimal", channel) and self.ai_supported(channel, PET_DETECTION_TYPE):
-                self._add_capability("ai_animal", channel)
-
             if self.is_doorbell(channel):
                 self._add_capability("visitor", channel)
 
             for key in self._ai_detection_states.get((channel, None), {}):
                 self._add_capability(f"ai_{key}", channel)
+
+            if self.api_version("supportAiAnimal", channel) and self.supported(channel, "ai_dog_cat"):
+                self._add_capability("ai_animal", channel)
 
         # Channel capabilities
         for channel in self._channels:
