@@ -1825,9 +1825,6 @@ class Host:
             if channel not in self._channels and self.model not in DUAL_LENS_DUAL_MOTION_MODELS:
                 continue
 
-            if (channel, None) in self._motion_detection_states:
-                self._add_capability("motion_detection", channel)
-
             if self.is_doorbell(channel):
                 self._add_capability("visitor", channel)
 
@@ -1836,6 +1833,9 @@ class Host:
                 self._add_capability_sub(f"ai_{key}", channel)
 
             for sub_ch in self.sub_channels(channel):
+                if (channel, sub_ch) in self._motion_detection_states:
+                    self._add_capability_sub("motion_detection", channel, sub_ch)
+
                 if self.api_version("supportAiAnimal", channel) and self.supported(channel, "ai_dog_cat", sub_ch):
                     self._add_capability_sub("ai_animal", channel, sub_ch)
 

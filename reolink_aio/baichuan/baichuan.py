@@ -2322,14 +2322,7 @@ class Baichuan:
             if (SmartaiVersion >> 5) & 1:  # 6th bit (32), shift 5
                 coroutines.append((551, channel, self.send(cmd_id=551, channel=channel)))  # loss/taken item
 
-            if self.api_version("motion", channel, no_key_return=1) > 0:
-                self._add_capability("motion_detection", channel)
-                self.http_api._motion_detection_states.setdefault((channel, None), False)
-
             aiVersion = self.api_version("aitype", channel)
-            if (aiVersion >> 6) & 1:  # 7th bit (64), shift 6
-                self._add_capability("motion_detection", channel)  # other detection (PIR)
-                self.http_api._motion_detection_states.setdefault((channel, None), False)
             if (aiVersion >> 7) & 1 or (aiVersion >> 22) & 1:  # bit 7 or 22
                 coroutines.append(("GetAiCfg", channel, self.GetAiCfg(channel)))
             if (aiVersion >> 8) & 1:  # 9th bit (256), shift 8
@@ -2354,6 +2347,9 @@ class Baichuan:
                         self._add_capability_sub(f"ai_{ai_type}", channel, sub_ch)
                 if (self.api_version("aiAnimalType", channel) >> 0) & 1 and (aiVersion >> 4) & 1:
                     self._add_capability_sub("ai_animal", channel, sub_ch)
+                if self.api_version("motion", channel, no_key_return=1) > 0 or (aiVersion >> 6) & 1:  # bit 6: other detection (PIR)
+                    self._add_capability_sub("motion_detection", channel, sub_ch)
+                    self.http_api._motion_detection_states.setdefault((channel, sub_ch), False)
 
             ledVersion = self.api_version("ledCtrl", channel)
             if (ledVersion >> 0) & 1:  # 1th bit (1), shift 0
