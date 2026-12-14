@@ -2327,14 +2327,6 @@ class Baichuan:
                 self.http_api._motion_detection_states.setdefault((channel, None), False)
 
             aiVersion = self.api_version("aitype", channel)
-            if (aiVersion >> 1) & 1:  # 2th bit (2), shift 1
-                self.http_api._ai_detection_support.setdefault(channel, {})["people"] = True
-            if (aiVersion >> 2) & 1:  # 3th bit (4), shift 2
-                self.http_api._ai_detection_support.setdefault(channel, {})["vehicle"] = True
-            if (aiVersion >> 3) & 1:  # 4th bit (8), shift 3
-                self.http_api._ai_detection_support.setdefault(channel, {})["face"] = True
-            if (aiVersion >> 4) & 1:  # 5th bit (16), shift 4
-                self.http_api._ai_detection_support.setdefault(channel, {})["dog_cat"] = True
             if (aiVersion >> 6) & 1:  # 7th bit (64), shift 6
                 self._add_capability("motion_detection", channel)  # other detection (PIR)
                 self.http_api._motion_detection_states.setdefault((channel, None), False)
@@ -2346,10 +2338,7 @@ class Baichuan:
                 self._add_capability("ai_sensitivity", channel)
             if (aiVersion >> 13) & 1:  # bit 13
                 self._add_capability("auto_track_limit", channel)
-            if (aiVersion >> 17) & 1:  # 18th bit (131072), shift 17
-                self.http_api._ai_detection_support.setdefault(channel, {})["package"] = True
             if (aiVersion >> 23) & 1:  # 24th bit (8388608), shift 23 Yolo World
-                self.http_api._ai_detection_support.setdefault(channel, {})["package"] = True
                 self._add_capability("ai_non-motor vehicle", channel)
                 self._add_capability("ai_yolo", channel)
                 if (self.api_version("aiAnimalType", channel) >> 1) & 1:  # 2th bit (2), shift 1
@@ -2362,6 +2351,7 @@ class Baichuan:
                 for bit, ai_type in ((1, "people"), (2, "vehicle"), (3, "face"), (4, "dog_cat"), (17, "package"), (23, "package")):
                     if (aiVersion >> bit) & 1:
                         self.http_api._ai_detection_states.setdefault((channel, sub_ch), {}).setdefault(ai_type, False)
+                        self._add_capability(f"ai_{ai_type}", channel)
 
             ledVersion = self.api_version("ledCtrl", channel)
             if (ledVersion >> 0) & 1:  # 1th bit (1), shift 0
