@@ -2352,6 +2352,8 @@ class Baichuan:
                     if (aiVersion >> bit) & 1:
                         self.http_api._ai_detection_states.setdefault((channel, sub_ch), {}).setdefault(ai_type, False)
                         self._add_capability_sub(f"ai_{ai_type}", channel, sub_ch)
+                if (self.api_version("aiAnimalType", channel) >> 0) & 1 and (aiVersion >> 4) & 1:
+                    self._add_capability_sub("ai_animal", channel, sub_ch)
 
             ledVersion = self.api_version("ledCtrl", channel)
             if (ledVersion >> 0) & 1:  # 1th bit (1), shift 0
