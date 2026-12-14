@@ -1833,10 +1833,11 @@ class Host:
 
             for key in self._ai_detection_states.get((channel, None), {}):
                 self._add_capability("ai", channel)
-                self._add_capability(f"ai_{key}", channel)
+                self._add_capability_sub(f"ai_{key}", channel)
 
-            if self.api_version("supportAiAnimal", channel) and self.supported(channel, "ai_dog_cat"):
-                self._add_capability("ai_animal", channel)
+            for sub_ch in self.sub_channels(channel):
+                if self.api_version("supportAiAnimal", channel) and self.supported(channel, "ai_dog_cat", sub_ch):
+                    self._add_capability_sub("ai_animal", channel, sub_ch)
 
         # Channel capabilities
         for channel in self._channels:
@@ -2010,8 +2011,11 @@ class Host:
         """Add a capability flag."""
         self._capabilities[channel][sub_channel].add(capability)
 
-    def supported(self, channel: int | None, capability: str, sub_channel: int | None = None) -> bool:
-        """Return if a capability is supported by a camera channel."""
+    def supported(self, channel: int | None, capability: str, sub_channel: int | None = None, any_sub: bool = False) -> bool:
+        """Return if a capability is supported by a camera channel.
+        With any_sub=True, return if it is supported by the channel as a whole or by any of its sub channels."""
+        if any_sub:
+            return any(capability in sub_caps for sub_caps in self._capabilities.get(channel, {}).values())
         return capability in self._capabilities.get(channel, {}).get(sub_channel, set())
 
     def api_version(self, capability: str, channel: int | None = None, no_key_return: int = 0) -> int:
@@ -5777,7 +5781,7 @@ class Host:
             raise InvalidParameterError(f"set_ai_sensitivity: sensitivity '{value}' is not integer")
         if value < 0 or value > 100:
             raise InvalidParameterError(f"set_ai_sensitivity: sensitivity {value} not in range 0...100")
-        if not self.supported(channel, f"ai_{ai_type}"):
+        if not self.supported(channel, f"ai_{ai_type}", any_sub=True):
             raise InvalidParameterError(f"set_ai_sensitivity: ai type '{ai_type}' not supported for channel {channel}, supported types are {self.ai_supported_types(channel)}")
 
         if self.supported(channel, "ai_yolo"):
@@ -5797,7 +5801,7 @@ class Host:
             raise InvalidParameterError(f"set_ai_delay: delay '{value}' is not integer")
         if value < 0 or value > 8:
             raise InvalidParameterError(f"set_ai_delay: delay {value} not in range 0...8")
-        if not self.supported(channel, f"ai_{ai_type}"):
+        if not self.supported(channel, f"ai_{ai_type}", any_sub=True):
             raise InvalidParameterError(f"set_ai_delay: ai type '{ai_type}' not supported for channel {channel}, supported types are {self.ai_supported_types(channel)}")
 
         if self.supported(channel, "ai_yolo"):

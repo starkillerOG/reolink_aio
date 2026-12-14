@@ -1445,7 +1445,7 @@ class Baichuan:
                         if not self._events_active and self._subscribed:
                             self._events_active = True
                         yolo_type = YOLO_CONVERSION.get(yolo_type, yolo_type)
-                        if not self.http_api.supported(channel, f"ai_{yolo_type}") or yolo_type not in YOLO_DETECTS:
+                        if not self.http_api.supported(channel, f"ai_{yolo_type}", any_sub=True) or yolo_type not in YOLO_DETECTS:
                             if f"TCP_yolo_event_unknown_{yolo_type}" not in self._log_once:
                                 self._log_once.add(f"TCP_yolo_event_unknown_{yolo_type}")
                                 _LOGGER.warning("Reolink %s TCP event channel %s, received unknown yolo AI event %s", self.http_api.nvr_name, channel, yolo_type)
@@ -1538,7 +1538,7 @@ class Baichuan:
                         if not self._events_active and self._subscribed:
                             self._events_active = True
                         yolo_type = YOLO_CONVERSION.get(yolo_type, yolo_type)
-                        if not self.http_api.supported(channel, f"ai_{yolo_type}") or yolo_type not in YOLO_DETECTS:
+                        if not self.http_api.supported(channel, f"ai_{yolo_type}", any_sub=True) or yolo_type not in YOLO_DETECTS:
                             if f"TCP_yolo_event_unknown_{yolo_type}" not in self._log_once:
                                 self._log_once.add(f"TCP_yolo_event_unknown_{yolo_type}")
                                 _LOGGER.warning("Reolink %s TCP event channel %s, received unknown yolo AI event '%s'", self.http_api.nvr_name, channel, yolo_type)
@@ -2351,7 +2351,7 @@ class Baichuan:
                 for bit, ai_type in ((1, "people"), (2, "vehicle"), (3, "face"), (4, "dog_cat"), (17, "package"), (23, "package")):
                     if (aiVersion >> bit) & 1:
                         self.http_api._ai_detection_states.setdefault((channel, sub_ch), {}).setdefault(ai_type, False)
-                        self._add_capability(f"ai_{ai_type}", channel)
+                        self._add_capability_sub(f"ai_{ai_type}", channel, sub_ch)
 
             ledVersion = self.api_version("ledCtrl", channel)
             if (ledVersion >> 0) & 1:  # 1th bit (1), shift 0
