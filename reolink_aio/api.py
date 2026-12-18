@@ -834,6 +834,45 @@ class Host:
 
         return self._ftp_settings[channel]["schedule"]["enable"] == 1
 
+    def ftp_server(self, channel: int) -> str | None:
+        return self._ftp_settings.get(channel, {}).get("server")
+
+    def ftp_port(self, channel: int) -> int | None:
+        return self._ftp_settings.get(channel, {}).get("port")
+
+    def ftp_username(self, channel: int) -> str | None:
+        return self._ftp_settings.get(channel, {}).get("userName")
+
+    def ftp_anonymous(self, channel: int) -> bool | None:
+        val = self._ftp_settings.get(channel, {}).get("anonymous")
+        return None if val is None else bool(val)
+
+    def ftp_remote_dir(self, channel: int) -> str | None:
+        return self._ftp_settings.get(channel, {}).get("remoteDir")
+
+    def ftp_auto_dir(self, channel: int) -> bool | None:
+        val = self._ftp_settings.get(channel, {}).get("autoDir")
+        return None if val is None else bool(val)
+
+    def ftp_only_ftps(self, channel: int) -> bool | None:
+        val = self._ftp_settings.get(channel, {}).get("onlyFtps")
+        return None if val is None else bool(val)
+
+    def ftp_mode(self, channel: int) -> int | None:
+        return self._ftp_settings.get(channel, {}).get("mode")
+
+    def ftp_stream_type(self, channel: int) -> int | None:
+        return self._ftp_settings.get(channel, {}).get("streamType")
+
+    def ftp_max_size(self, channel: int) -> int | None:
+        return self._ftp_settings.get(channel, {}).get("maxSize")
+
+    def ftp_interval(self, channel: int) -> int | None:
+        return self._ftp_settings.get(channel, {}).get("interval")
+
+    def ftp_schedule_table(self, channel: int) -> dict[str, str] | str | None:
+        return self._ftp_settings.get(channel, {}).get("schedule", {}).get("table")
+
     def email_enabled(self, channel: int | None = None) -> bool:
         if channel is None:
             if self.api_version("GetEmail") >= 1:
@@ -5019,6 +5058,65 @@ class Host:
         else:
             body = [{"cmd": "SetFtp", "action": 0, "param": {"Ftp": {"schedule": {"enable": on_off, "channel": channel}}}}]
 
+        await self.send_setting(body)
+
+    async def set_ftp_settings(
+        self,
+        channel: int,
+        *,
+        server: str | None = None,
+        port: int | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        anonymous: bool | None = None,
+        remote_dir: str | None = None,
+        auto_dir: bool | None = None,
+        only_ftps: bool | None = None,
+        mode: int | None = None,
+        stream_type: int | None = None,
+        max_size: int | None = None,
+        interval: int | None = None,
+        schedule_table: dict[str, str] | str | None = None,
+    ) -> None:
+        """Set detailed FTP configuration parameters."""
+        if not (self.supported(channel, "ftp") or self.supported(None, "ftp")):
+            raise NotSupportedError(f"set_ftp_settings: FTP on camera {self.camera_name(channel)} is not available")
+        if channel not in self._channels:
+            raise InvalidParameterError(f"set_ftp_settings: no camera connected to channel '{channel}'")
+
+        ftp_param: dict[str, Any] = {}
+        if server is not None:
+            ftp_param["server"] = server
+        if port is not None:
+            ftp_param["port"] = port
+        if username is not None:
+            ftp_param["userName"] = username
+        if password is not None:
+            ftp_param["password"] = password
+        if anonymous is not None:
+            ftp_param["anonymous"] = 1 if anonymous else 0
+        if remote_dir is not None:
+            ftp_param["remoteDir"] = remote_dir
+        if auto_dir is not None:
+            ftp_param["autoDir"] = 1 if auto_dir else 0
+        if only_ftps is not None:
+            ftp_param["onlyFtps"] = 1 if only_ftps else 0
+        if mode is not None:
+            ftp_param["mode"] = mode
+        if stream_type is not None:
+            ftp_param["streamType"] = stream_type
+        if max_size is not None:
+            ftp_param["maxSize"] = max_size
+        if interval is not None:
+            ftp_param["interval"] = interval
+        if schedule_table is not None:
+            ftp_param["schedule"] = {"channel": channel, "table": schedule_table}
+
+        if not ftp_param:
+            return
+
+        cmd = "SetFtpV20" if self.api_version("GetFtp") >= 1 else "SetFtp"
+        body: typings.reolink_json = [{"cmd": cmd, "action": 0, "param": {"Ftp": ftp_param}}]
         await self.send_setting(body)
 
     async def set_email(self, channel: int | None, enable: bool) -> None:
