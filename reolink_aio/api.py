@@ -1760,8 +1760,8 @@ class Host:
                 self._add_capability("replay", channel)
 
             if not self.baichuan_only:
-                self._add_capability("stream", channel)
-                self._add_capability("snapshot", channel)
+                self._add_capability_sub("stream", channel)
+                self._add_capability_sub("snapshot", channel)
 
             mask_area = self._privacy_mask.get(channel, {}).get(None, {}).get("area")
             if (self.api_version("mask", channel) > 0 or self.baichuan.supported(channel, "privacy_mask_basic")) and mask_area:
@@ -2686,10 +2686,14 @@ class Host:
             # Cache the RTSP urls
             for channel in self._stream_channels:
                 if not self.baichuan.privacy_mode(channel):
-                    await self.get_rtsp_stream_source(channel, "sub")
-                    await self.get_rtsp_stream_source(channel, "main")
-                    if self.supported(channel, "autotrack_stream"):
-                        await self.get_rtsp_stream_source(channel, "autotrack_main")
+                    for sub_ch in self.sub_channels(channel):
+                        if self.supported(channel, "stream", sub_ch):
+                            if self.supported(channel, "sub", sub_ch):
+                                await self.get_rtsp_stream_source(channel, sub_ch, "sub")
+                            if self.supported(channel, "main", sub_ch):
+                                await self.get_rtsp_stream_source(channel, sub_ch, "main")
+                            if self.supported(channel, "autotrack_stream", sub_ch):
+                                await self.get_rtsp_stream_source(channel, sub_ch, "autotrack_main")
                 # Check two way audio support from the RTSP describe response
                 if self._rtsp_backchannel.get(channel, True) and (
                     self.api_version("talk", channel) > 0
@@ -3337,9 +3341,9 @@ class Host:
             _LOGGER.debug("Error trying to reboot %s over HTTP(s): %s, trying baichuan reboot instead", err, self.nvr_name)
             await self.baichuan.reboot()
 
-    async def get_snapshot(self, channel: int, stream: Optional[str] = None) -> bytes | None:
+    async def get_snapshot(self, channel: int, sub_channel: int | None = None, stream: Optional[str] = None) -> bytes | None:
         """Get the still image."""
-        if channel not in self._stream_channels:
+        if channel not in self._stream_channels or sub_channel not in self.sub_channels(channel):
             return None
 
         if stream is None:
@@ -3355,14 +3359,13 @@ class Host:
             return None
 
         param: dict[str, Any] = {"cmd": "Snap", "channel": channel}
-        use_baichuan = False
 
         if stream.startswith("autotrack_") or stream.startswith("telephoto_"):
             param["iLogicChannel"] = 1
             stream = stream.removeprefix("autotrack_")
             stream = stream.removeprefix("telephoto_")
-            if 1 in self.sub_channels(channel):
-                use_baichuan = True
+        if sub_channel is not None:
+            param["iLogicChannel"] = sub_channel
 
         if stream.startswith("snapshots_"):
             stream = stream.removeprefix("snapshots_")
@@ -3379,7 +3382,7 @@ class Host:
                 param["width"] = width
                 param["height"] = height
 
-        if self.baichuan_only or use_baichuan:
+        if self.baichuan_only or sub_channel is not None:
             return await self.baichuan.snapshot(**param)
 
         body: typings.reolink_json = [{}]
@@ -3406,8 +3409,8 @@ class Host:
 
         return response
 
-    def get_flv_stream_source(self, channel: int, stream: Optional[str] = None) -> Optional[str]:
-        if channel not in self._stream_channels:
+    def get_flv_stream_source(self, channel: int, sub_channel: int | None = None, stream: Optional[str] = None) -> Optional[str]:
+        if channel not in self._stream_channels or sub_channel not in self.sub_channels(channel):
             return None
 
         if stream is None:
@@ -3421,8 +3424,8 @@ class Host:
         # FLV needs unencoded password
         return f"{http_s}://{self._host}:{self._port}/flv?port={self._rtmp_port}&app=bcs&stream=channel{channel}_{stream}.bcs&user={self._username}&password={self._password}"
 
-    def get_rtmp_stream_source(self, channel: int, stream: Optional[str] = None) -> Optional[str]:
-        if channel not in self._stream_channels:
+    def get_rtmp_stream_source(self, channel: int, sub_channel: int | None = None, stream: Optional[str] = None) -> Optional[str]:
+        if channel not in self._stream_channels or sub_channel not in self.sub_channels(channel):
             return None
 
         if stream is None:
@@ -3500,8 +3503,8 @@ class Host:
         self._rtsp_verified[channel][stream] = url
         return True
 
-    async def get_rtsp_stream_source(self, channel: int, stream: Optional[str] = None, check: bool = True) -> Optional[str]:
-        if channel not in self._stream_channels:
+    async def get_rtsp_stream_source(self, channel: int, sub_channel: int | None = None, stream: Optional[str] = None, check: bool = True) -> Optional[str]:
+        if channel not in self._stream_channels or sub_channel not in self.sub_channels(channel):
             return None
         if self.supported(channel, "battery"):
             check = False
@@ -3596,7 +3599,7 @@ class Host:
         _LOGGER.warning("Host %s:%s, could not verify a working RTSP url for channel %s, stream %s", self._host, self._port, channel, stream)
         return self._rtsp_verified[channel][stream]
 
-    async def get_stream_source(self, channel: int, stream: Optional[str] = None, check: bool = True) -> Optional[str]:
+    async def get_stream_source(self, channel: int, sub_channel: int | None = None, stream: Optional[str] = None, check: bool = True) -> Optional[str]:
         """Return the stream source url."""
         try:
             await self.login()
@@ -3611,11 +3614,11 @@ class Host:
         if stream not in ["main", "sub", "ext", "autotrack_sub", "autotrack_main", "telephoto_sub", "telephoto_main"]:
             return None
         if (self.protocol == "rtmp" or (stream == "ext" and not self.supported(None, "FLV"))) and not self.baichuan_only:
-            return self.get_rtmp_stream_source(channel, stream)
+            return self.get_rtmp_stream_source(channel, sub_channel, stream)
         if (self.protocol == "flv" or stream in ["autotrack_sub", "telephoto_sub", "ext"]) and not self.baichuan_only:
-            return self.get_flv_stream_source(channel, stream)
+            return self.get_flv_stream_source(channel, sub_channel, stream)
         if self.protocol == "rtsp" or self.baichuan_only:
-            return await self.get_rtsp_stream_source(channel, stream, check)
+            return await self.get_rtsp_stream_source(channel, sub_channel, stream, check)
         return None
 
     async def get_vod_source(

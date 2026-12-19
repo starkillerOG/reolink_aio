@@ -2262,19 +2262,9 @@ class Baichuan:
             for sub_channel in self.http_api.sub_channels(channel):
                 self.capabilities.setdefault(channel, {}).setdefault(sub_channel, set())
 
-            if RtspVersion > 0:
-                self._add_capability("stream", channel)
-            if RtspVersion > 0 or self.api_version("encCtrl", channel) > 0 or self.api_version("osdCfg", channel) > 0:
-                self._add_capability("snapshot", channel)
-                self._add_capability("main", channel)
-                if replayVersion > 0:
-                    self._add_capability("replay", channel)
-                if 1 in self.http_api.sub_channels(channel):
-                    self._add_capability("autotrack_snapshot", channel)
-            if noExternStream == 0 and RtmpVersion > 0:
-                self._add_capability("ext_stream", channel)
-            if self._has_subStream.get(channel, True):
-                self._add_capability("sub", channel)
+            snapshot = RtspVersion > 0 or self.api_version("encCtrl", channel) > 0 or self.api_version("osdCfg", channel) > 0
+            if snapshot and replayVersion > 0:
+                self._add_capability("replay", channel)
 
             if self.supported(channel, "zoom_basic"):
                 min_zoom = self.http_api._zoom_focus_settings.get(channel, {}).get("zoom", {}).get("min")
@@ -2282,19 +2272,30 @@ class Baichuan:
                 if min_zoom is not None and max_zoom is not None:
                     self._add_capability("zoom", channel)
 
-            for sub_channel in self.http_api.sub_channels(channel):
-                if self.supported(channel, "pan_tilt", sub_channel):
-                    coroutines.append(("ptz_position", (channel, sub_channel), self.get_ptz_position(channel, sub_channel)))
-                if sub_channel is not None:
+            for sub_ch in self.http_api.sub_channels(channel):
+                if snapshot:
+                    self._add_capability_sub("snapshot", channel, sub_ch)
+                    self._add_capability_sub("main", channel, sub_ch)
+                if self._has_subStream.get(channel, True):
+                    self._add_capability_sub("sub", channel, sub_ch)
+                if sub_ch in {None, 0}:  # temporarily until stream URLs for sub channels implemented
+                    if RtspVersion > 0:
+                        self._add_capability_sub("stream", channel, sub_ch)
+                    if noExternStream == 0 and RtmpVersion > 0:
+                        self._add_capability_sub("ext_stream", channel, sub_ch)
+
+                if self.supported(channel, "pan_tilt", sub_ch):
+                    coroutines.append(("ptz_position", (channel, sub_ch), self.get_ptz_position(channel, sub_ch)))
+                if sub_ch is not None:
                     if (self.api_version("newIspCfg", channel) >> 19) & 1:  # bit 19: lens type info
-                        coroutines.append(("lens_type", (channel, sub_channel), self.get_lens_type(channel, sub_channel)))
-                    if self.supported(channel, "ptz_guard", sub_channel):
-                        coroutines.append(("ptz_guard", (channel, sub_channel), self.get_ptz_guard(channel, sub_channel)))
+                        coroutines.append(("lens_type", (channel, sub_ch), self.get_lens_type(channel, sub_ch)))
+                    if self.supported(channel, "ptz_guard", sub_ch):
+                        coroutines.append(("ptz_guard", (channel, sub_ch), self.get_ptz_guard(channel, sub_ch)))
                     if self.supported(channel, "privacy_mask_basic"):
-                        coroutines.append(("privacy_mask", (channel, sub_channel), self.GetMask(channel, sub_channel)))
-                    if self.supported(channel, "ptz_preset_basic", sub_channel):
-                        coroutines.append(("ptz_preset", (channel, sub_channel), self.get_ptz_preset(channel, sub_channel)))
-                        coroutines.append(("ptz_patrol", (channel, sub_channel), self.get_ptz_patrol(channel, sub_channel)))
+                        coroutines.append(("privacy_mask", (channel, sub_ch), self.GetMask(channel, sub_ch)))
+                    if self.supported(channel, "ptz_preset_basic", sub_ch):
+                        coroutines.append(("ptz_preset", (channel, sub_ch), self.get_ptz_preset(channel, sub_ch)))
+                        coroutines.append(("ptz_patrol", (channel, sub_ch), self.get_ptz_patrol(channel, sub_ch)))
 
         # Channel capabilities
         for channel in self.http_api._channels:
@@ -2406,7 +2407,7 @@ class Baichuan:
             if self.http_api.camera_hardware_version(channel) == UNKNOWN:
                 coroutines.append(("ch_info", channel, self.get_info(channel)))
 
-            if not self.supported(channel, "snapshot"):
+            if not any("snapshot" in sub_caps for sub_caps in self.capabilities.get(channel, {}).values()):
                 # No camera stream/snapshots e.g. Floodlight WiFi
                 continue
 
@@ -2457,7 +2458,7 @@ class Baichuan:
                 results = []
             for i, result in enumerate(results):
                 cmd_id, ch, _ = coroutines[i]
-                channel, sub_channel = ch if isinstance(ch, tuple) else (ch, None)
+                channel, sub_ch = ch if isinstance(ch, tuple) else (ch, None)
                 if isinstance(result, ReolinkError):
                     _LOGGER.debug("%s, during getting of channel capabilities cmd_id %s", result, cmd_id)
                     continue
@@ -2507,21 +2508,21 @@ class Baichuan:
                         if result.get("smartTrackModeAbility", 0).bit_count() > 1:
                             self._add_capability("auto_track_method", channel)
                 elif cmd_id == "ptz_position":
-                    if self.http_api.ptz_pan_position(channel, sub_channel) is not None:
-                        self._add_capability("ptz_position", channel, sub_channel)
-                        self._add_capability("ptz_pan_position", channel, sub_channel)
-                    if self.http_api.ptz_tilt_position(channel, sub_channel) is not None:
-                        self._add_capability("ptz_position", channel, sub_channel)
-                        self._add_capability("ptz_tilt_position", channel, sub_channel)
+                    if self.http_api.ptz_pan_position(channel, sub_ch) is not None:
+                        self._add_capability("ptz_position", channel, sub_ch)
+                        self._add_capability("ptz_pan_position", channel, sub_ch)
+                    if self.http_api.ptz_tilt_position(channel, sub_ch) is not None:
+                        self._add_capability("ptz_position", channel, sub_ch)
+                        self._add_capability("ptz_tilt_position", channel, sub_ch)
                 elif cmd_id == "privacy_mask":
-                    if self.http_api._privacy_mask.get(channel, {}).get(sub_channel, {}).get("area"):
-                        self._add_capability_sub("privacy_mask", channel, sub_channel)
+                    if self.http_api._privacy_mask.get(channel, {}).get(sub_ch, {}).get("area"):
+                        self._add_capability_sub("privacy_mask", channel, sub_ch)
                 elif cmd_id == "ptz_preset":
-                    if self.http_api.ptz_presets(channel, sub_channel):
-                        self._add_capability_sub("ptz_presets", channel, sub_channel)
+                    if self.http_api.ptz_presets(channel, sub_ch):
+                        self._add_capability_sub("ptz_presets", channel, sub_ch)
                 elif cmd_id == "ptz_patrol":
-                    if self.http_api.ptz_patrols(channel, sub_channel):
-                        self._add_capability_sub("ptz_patrol", channel, sub_channel)
+                    if self.http_api.ptz_patrols(channel, sub_ch):
+                        self._add_capability_sub("ptz_patrol", channel, sub_ch)
                 elif cmd_id == "GetAudioCfg":
                     self._add_capability("volume", channel)
                     if self.api_version("doorbellVersion", channel) > 0 and "visitorLoudspeaker" in self.http_api._audio_settings.get(channel, {}):
@@ -2739,17 +2740,17 @@ class Baichuan:
             if self.supported(channel, "work_mode_powered") and inc_cmd("771", channel):
                 coroutines.append(self._send_and_parse(771, channel))
 
-            for sub_channel in self.http_api.sub_channels(channel):
-                if self.supported(channel, "ptz_position", sub_channel) and inc_cmd("GetPtzCurPos", channel):
-                    coroutines.append(self.get_ptz_position(channel, sub_channel))
-                if self.http_api.supported(channel, "ptz_patrol", sub_channel) and inc_cmd("64", channel):
-                    coroutines.append(self.get_ptz_patrol(channel, sub_channel))
-                if sub_channel is not None:
-                    # without sub_channel these settings are retrieved using the HTTP API
-                    if self.supported(channel, "ptz_guard", sub_channel) and inc_cmd("GetPtzGuard", channel):
-                        coroutines.append(self.get_ptz_guard(channel, sub_channel))
-                    if self.supported(channel, "privacy_mask", sub_channel) and inc_cmd("GetMask", channel):
-                        coroutines.append(self.GetMask(channel, sub_channel))
+            for sub_ch in self.http_api.sub_channels(channel):
+                if self.supported(channel, "ptz_position", sub_ch) and inc_cmd("GetPtzCurPos", channel):
+                    coroutines.append(self.get_ptz_position(channel, sub_ch))
+                if self.http_api.supported(channel, "ptz_patrol", sub_ch) and inc_cmd("64", channel):
+                    coroutines.append(self.get_ptz_patrol(channel, sub_ch))
+                if sub_ch is not None:
+                    # without sub_ch these settings are retrieved using the HTTP API
+                    if self.supported(channel, "ptz_guard", sub_ch) and inc_cmd("GetPtzGuard", channel):
+                        coroutines.append(self.get_ptz_guard(channel, sub_ch))
+                    if self.supported(channel, "privacy_mask", sub_ch) and inc_cmd("GetMask", channel):
+                        coroutines.append(self.GetMask(channel, sub_ch))
 
             if self.supported(channel, "pre_record") and inc_cmd("594", channel):
                 coroutines.append(self.get_pre_recording(channel))
