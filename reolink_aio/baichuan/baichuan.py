@@ -2281,11 +2281,10 @@ class Baichuan:
                     self._add_capability_sub("main", channel, sub_ch)
                 if self._has_subStream.get(channel, True):
                     self._add_capability_sub("sub", channel, sub_ch)
-                if sub_ch in {None, 0}:  # temporarily until stream URLs for sub channels implemented
-                    if RtspVersion > 0:
-                        self._add_capability_sub("stream", channel, sub_ch)
-                    if noExternStream == 0 and RtmpVersion > 0 and not dual_lens:
-                        self._add_capability_sub("ext_stream", channel, sub_ch)
+                if RtspVersion > 0:
+                    self._add_capability_sub("stream", channel, sub_ch)
+                if noExternStream == 0 and RtmpVersion > 0 and not dual_lens:
+                    self._add_capability_sub("ext_stream", channel, sub_ch)
 
                 if self.supported(channel, "pan_tilt", sub_ch):
                     coroutines.append(("ptz_position", (channel, sub_ch), self.get_ptz_position(channel, sub_ch)))
