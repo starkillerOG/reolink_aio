@@ -2272,6 +2272,9 @@ class Baichuan:
                 if min_zoom is not None and max_zoom is not None:
                     self._add_capability("zoom", channel)
 
+            # dual lens cameras use the ext stream slot for the telephoto lens, so they do not have a balanced stream
+            dual_lens = self.http_api.supported(channel, "autotrack_stream") or len(self.http_api.sub_channels(channel)) > 1
+
             for sub_ch in self.http_api.sub_channels(channel):
                 if snapshot:
                     self._add_capability_sub("snapshot", channel, sub_ch)
@@ -2281,7 +2284,7 @@ class Baichuan:
                 if sub_ch in {None, 0}:  # temporarily until stream URLs for sub channels implemented
                     if RtspVersion > 0:
                         self._add_capability_sub("stream", channel, sub_ch)
-                    if noExternStream == 0 and RtmpVersion > 0:
+                    if noExternStream == 0 and RtmpVersion > 0 and not dual_lens:
                         self._add_capability_sub("ext_stream", channel, sub_ch)
 
                 if self.supported(channel, "pan_tilt", sub_ch):
