@@ -3082,12 +3082,13 @@ class Baichuan:
 
         return image
 
-    async def snapshot_past(self, channel: int, time: datetime, snapType: str = "sub", ffmpeg: str = "ffmpeg") -> bytes:
+    async def snapshot_past(self, channel: int, time: datetime, snapType: str = "sub", ffmpeg: str = "ffmpeg", sub_channel: int | None = None) -> bytes:
         """Get a JPEG image from a past recording (thumbnail)"""
         end = time + timedelta(seconds=10)
-        if snapType in {"autotrack_main", "telephoto_main", "ext"}:
+        telephoto = sub_channel == 1
+        if snapType in {"autotrack_main", "telephoto_main", "ext"} or (telephoto and "main" in snapType):
             stream_type = "externStream"
-        elif snapType in {"autotrack_sub", "telephoto_sub"}:
+        elif snapType in {"autotrack_sub", "telephoto_sub", "mobile"} or telephoto:
             stream_type = "mobileStream"
         elif "main" in snapType:
             stream_type = "mainStream"
