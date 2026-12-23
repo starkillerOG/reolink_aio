@@ -32,6 +32,8 @@ STREAM_MAX_CHUNK_SIZE = 262144  # 256 KB, decoding and muxing runs in the event 
 STREAM_MAX_AUDIO_WAIT = 2_000_000  # microseconds of video to buffer at the start of streaming, waiting for audio to be known for the MPEG-TS header
 MAX_OVERLAP = 300_000_000  # microseconds, an i-frame up to 5 minutes before the last decoded frame is seen as an overlapping recording
 AUDIO_RESYNC = 90000  # 1 second in 90 kHz units, move the audio forward to the video when it is further behind (gap between recordings)
+LIVE_ANALYZE_DURATION = 500_000  # microseconds of live input ffmpeg analyzes before it starts the output (default 5 seconds)
+LIVE_FRAGMENT_DURATION = 500_000  # microseconds, mp4 fragment length of a live stream (a fragment per keyframe can take seconds)
 MP4_MAX_HEADER_SIZE = 1048576  # 1 MB, max mp4 data to buffer while waiting for the moov header to write the duration in
 HLS_PLAYLIST = "playlist.m3u8"
 HLS_INIT = "init.mp4"
@@ -199,15 +201,29 @@ class MediaStream:
         frame = self.video_frames[self.i_frame_indices[0]]
         return await asyncio.shield(_run_ffmpeg(["-i", "pipe:0", "-f", "image2", "pipe:1"], frame, ffmpeg, "Reolink frame to JPEG image"))
 
-    async def stream_mp4(self, chunks: AsyncIterable[bytes], ffmpeg: str = "ffmpeg", duration: float | None = None) -> AsyncGenerator[bytes, None]:
+    async def stream_mp4(self, chunks: AsyncIterable[bytes], ffmpeg: str = "ffmpeg", duration: float | None = None, live: bool = False) -> AsyncGenerator[bytes, None]:
         """
         Decode chunks of a Baichuan media stream and remux them (without re-encoding) into a fragmented mp4 using ffmpeg, yields the mp4 data as it becomes available.
         Frames are removed from this MediaStream once passed to ffmpeg to limit memory usage.
         duration: expected duration in seconds, written in the mp4 header so players show the full timeline from the start instead of a growing one.
+        live: start the output quickly, ffmpeg only analyzes LIVE_ANALYZE_DURATION of the input and writes a fragment every LIVE_FRAGMENT_DURATION.
+        A live stream yields the header (ftyp + moov) and then whole fragments (moof + mdat), so the data is a valid mp4 wherever the consumer stops.
         """
+        if live:
+            part = b""
+            async with aclosing(self._stream_mp4(chunks, ffmpeg, live)) as mp4_stream, aclosing(_mp4_stream_boxes(mp4_stream)) as boxes:
+                async for box_type, box in boxes:
+                    part += box
+                    if box_type in (b"moov", b"mdat"):  # end of the header or of a fragment
+                        yield part
+                        part = b""
+            if part:
+                yield part  # boxes after the last fragment
+            return
+
         # buffer the start of the mp4 until the moov header is complete, write the duration in it, then pass everything through
         header: bytes | None = b"" if duration is not None and duration > 0 else None
-        async with aclosing(self._stream_mp4(chunks, ffmpeg)) as mp4_stream:
+        async with aclosing(self._stream_mp4(chunks, ffmpeg, live)) as mp4_stream:
             async for data in mp4_stream:
                 if header is None or duration is None:
                     yield data
@@ -292,7 +308,7 @@ class MediaStream:
             raise UnexpectedDataError("Media stream HLS: stream ended without video")
         yield HLS_SEGMENT.format(index=index), b"".join(segment)
 
-    async def _stream_mp4(self, chunks: AsyncIterable[bytes], ffmpeg: str = "ffmpeg") -> AsyncGenerator[bytes, None]:
+    async def _stream_mp4(self, chunks: AsyncIterable[bytes], ffmpeg: str = "ffmpeg", live: bool = False) -> AsyncGenerator[bytes, None]:
         """Decode the chunks and remux them into a fragmented mp4 using ffmpeg"""
         # aclosing: stop decoding and reading the chunks on every exit, also on errors before ffmpeg is started
         async with aclosing(self._decode_mpegts(chunks)) as mpegts:
@@ -307,7 +323,15 @@ class MediaStream:
             movflags = "frag_keyframe+empty_moov+delay_moov+default_base_moof"
             # Safari only plays H265 tagged as hvc1 (ffmpeg default hev1), ffmpeg refuses this tag for H264
             tag = ["-tag:v", "hvc1"] if self.video_codec == "H265" else []
-            args = ["-f", "mpegts", "-i", "pipe:0", "-c", "copy", *tag, "-bsf:a", "aac_adtstoasc", "-f", "mp4", "-movflags", movflags, "pipe:1"]
+            input_args: list[str] = []
+            output_args: list[str] = []
+            if live:
+                # start the output quickly: analyze less input and write a fragment every LIVE_FRAGMENT_DURATION instead of waiting for the next keyframe
+                # no "-fflags nobuffer": that drops the packets read during the analysis, including the first keyframe
+                input_args = ["-analyzeduration", str(LIVE_ANALYZE_DURATION)]
+                output_args = ["-frag_duration", str(LIVE_FRAGMENT_DURATION)]
+                movflags = movflags.replace("frag_keyframe+", "")
+            args = [*input_args, "-f", "mpegts", "-i", "pipe:0", "-c", "copy", *tag, "-bsf:a", "aac_adtstoasc", "-f", "mp4", "-movflags", movflags, *output_args, "pipe:1"]
             process = await _start_ffmpeg(args, ffmpeg, "media stream to mp4")
             assert process.stdin is not None and process.stdout is not None and process.stderr is not None
             writer = asyncio.create_task(self._write_to_ffmpeg(first, mpegts, process.stdin))
@@ -560,7 +584,7 @@ async def _mp4_stream_boxes(mp4_stream: AsyncIterable[bytes]) -> AsyncGenerator[
         while len(buffer) >= 8:
             size, box_type = struct.unpack_from(">I4s", buffer)
             if size < 8:  # ffmpeg does not write 64 bit box sizes (size 1) for fragments of a few seconds
-                raise UnexpectedDataError(f"Media stream HLS: unsupported mp4 box size {size}")
+                raise UnexpectedDataError(f"Media stream: unsupported mp4 box size {size}")
             if len(buffer) < size:
                 break  # box not complete yet
             yield box_type, bytes(buffer[:size])
