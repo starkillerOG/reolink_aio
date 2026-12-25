@@ -6186,6 +6186,36 @@ class Host:
 
         return response
 
+    @staticmethod
+    def _re_insert_filtered(full_json_data: typings.reolink_json, filtered_idxs: dict[int, tuple[str, int]]) -> typings.reolink_json:
+        # Re-inserted as error placeholders so the caller's index mapping is preserved.
+        for idx, tup in sorted(filtered_idxs.items()):
+            cmd, code = tup
+            if code == -8:
+                full_json_data.insert(idx, {"cmd": cmd, "code": 1, "error": {"detail": "cmd blacklisted on this firmware", "rspCode": code}})
+            else:
+                full_json_data.insert(idx, {"cmd": cmd, "Baichuan_fallback_succes": True, "code": 1, "error": {"detail": "used baichuan instead", "rspCode": code}})
+        return full_json_data
+
+    async def _send_commands_separately(
+        self,
+        body: typings.reolink_json,
+        param: dict[str, Any] | None,
+        expected_response_type: Literal["json"],
+        individual_retry: int,
+        reason: str,
+    ) -> tuple[typings.reolink_json, int]:
+        json_data_sep: typings.reolink_json = []
+        succeeded = 0
+        for command in body:
+            try:
+                json_data_sep.extend(await self.send([command], param, expected_response_type, individual_retry))
+                succeeded += 1
+            except ReolinkError as individual_err:
+                json_data_sep.append({"cmd": "Failed", "code": 1, "error": {"detail": f"{reason} for {command}", "rspCode": -9999}})
+                _LOGGER.debug("%s during separate sending retry of cmd '%s' got error: %s", reason, command, str(individual_err))
+        return json_data_sep, succeeded
+
     @overload
     async def send_chunk(
         self,
@@ -6428,21 +6458,14 @@ class Host:
                 raise InvalidContentTypeError(
                     f"Error decoding response to text: {str(err)}, from commands {cmds}, " f"content type '{response.content_type}', charset '{response.charset}'"
                 ) from err
-            if retry == 1 and len(body) > 1 and expected_response_type == "json":
+            if retry == 1 and len(filtered_body) > 1 and expected_response_type == "json":
                 _LOGGER.debug(
                     "Host %s error decoding response to text: %s, retrying by sending each command separately",
                     self._host,
                     str(err),
                 )
-                json_data_sep = []
-                for command in body:
-                    try:
-                        # since len(body) will be 1, it is safe to increase retry to 2 for the individual command, this can not be reached again.
-                        json_data_sep.extend(await self.send([command], param, expected_response_type, retry + 1))
-                    except ReolinkError as individual_err:
-                        json_data_sep.append({"cmd": "Failed", "code": 1, "error": {"detail": f"Error decoding response to {command}", "rspCode": -9999}})
-                        _LOGGER.debug("Error decoding response to text during separete sending retry of cmd '%s' got error: %s", command, str(individual_err))
-                return json_data_sep
+                json_data_sep, _ = await self._send_commands_separately(filtered_body, param, expected_response_type, retry + 1, "Error decoding response")
+                return self._re_insert_filtered(json_data_sep, filtered_idxs)
             _LOGGER.debug("Error decoding response to text: %s, trying again", str(err))
             await self.expire_session(unsubscribe=False)
             return await self.send(body, param, expected_response_type, retry)
@@ -6453,6 +6476,17 @@ class Host:
                     self._host,
                     self._port,
                 )
+                await self.expire_session()
+                raise ReolinkTimeoutError(f"Host {self._host}:{self._port}: Timeout error: {str(err)}") from err
+            if retry == 1 and len(filtered_body) > 1 and expected_response_type == "json":
+                _LOGGER.debug(
+                    "Host %s:%s: connection timeout, retrying by sending each command separately.",
+                    self._host,
+                    self._port,
+                )
+                json_data_sep, succeeded = await self._send_commands_separately(filtered_body, param, expected_response_type, 1, "Timeout error")
+                if succeeded > 0:
+                    return self._re_insert_filtered(json_data_sep, filtered_idxs)
                 await self.expire_session()
                 raise ReolinkTimeoutError(f"Host {self._host}:{self._port}: Timeout error: {str(err)}") from err
             _LOGGER.debug(
@@ -6508,15 +6542,7 @@ class Host:
             await self.expire_session(unsubscribe=False)
             raise NoDataError(f"Host {self._host}:{self._port}: returned no data: {data}")
 
-        def re_insert_filtered(full_json_data: typings.reolink_json, filtered_idxs: dict[int, tuple[str, int]]) -> typings.reolink_json:
-            # Re-inserted as error placeholders so the caller's index mapping is preserved.
-            for idx, tup in sorted(filtered_idxs.items()):
-                cmd, code = tup
-                if code == -8:
-                    full_json_data.insert(idx, {"cmd": cmd, "code": 1, "error": {"detail": "cmd blacklisted on this firmware", "rspCode": code}})
-                else:
-                    full_json_data.insert(idx, {"cmd": cmd, "Baichuan_fallback_succes": True, "code": 1, "error": {"detail": "used baichuan instead", "rspCode": code}})
-            return full_json_data
+        re_insert_filtered = self._re_insert_filtered
 
         sent_body_len = len(body) - len(filtered_idxs)
         if len(json_data) != sent_body_len and sent_body_len > 1:
