@@ -187,10 +187,15 @@ class Baichuan:
         self._ext_callback: dict[int | None, dict[int | None, dict[str, Callable[[], None]]]] = {}
 
         # http_cmd functions, set by the http_cmd decorator
-        self.cmd_funcs: dict[str, Callable] = {}
-        for _name, func in getmembers(self, lambda o: hasattr(o, "http_cmds")):
-            for cmd in func.http_cmds:
-                self.cmd_funcs[cmd] = func
+        cls = type(self)
+        cmd_func_names = cls.__dict__.get("_cmd_func_names")
+        if cmd_func_names is None:
+            cmd_func_names = {}
+            for name, func in getmembers(cls, lambda o: hasattr(o, "http_cmds")):
+                for cmd in func.http_cmds:
+                    cmd_func_names[cmd] = name
+            setattr(cls, "_cmd_func_names", cmd_func_names)
+        self.cmd_funcs: dict[str, Callable] = {cmd: getattr(self, name) for cmd, name in cmd_func_names.items()}
 
         # supported
         self.capabilities: dict[int | None, dict[int | None, set[str]]] = {}

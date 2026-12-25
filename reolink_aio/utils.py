@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from .typings import reolink_json
 
+_STRIP_MODEL_PARENS_RE = re.compile(r"\(.*?\)|（.*?）")
+
 
 def reolink_time_to_datetime(time: dict[str, int] | str, tzinfo: Optional[_TzInfo] = None) -> datetime:
     if isinstance(time, str):
@@ -46,9 +48,7 @@ def to_reolink_time_id(time: dict[str, int] | datetime) -> str:
 
 
 def strip_model_str(string: str) -> str:
-    string = re.sub("[(].*?[)]", "", string)
-    string = re.sub("[（].*?[）]", "", string)
-    return string.replace(" ", "")
+    return _STRIP_MODEL_PARENS_RE.sub("", string).replace(" ", "")
 
 
 def search_channel(body: reolink_json) -> int | None:
