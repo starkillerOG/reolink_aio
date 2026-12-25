@@ -64,7 +64,7 @@ class BaichuanBaseConnection:
             try:
                 async with asyncio.timeout(TIMEOUT + 5):
                     while self._protocol is not None and self._protocol.receive_futures:
-                        await asyncio.sleep(0)
+                        await asyncio.sleep(0.01)
             except asyncio.TimeoutError:
                 _LOGGER.warning("Baichuan host %s: Previous receive futures did not finish before opening a new connection", self._host)
 
@@ -147,8 +147,13 @@ class BaichuanBaseConnection:
                     "and timeout waiting for it to finish, cannot receive multiple requests simultaneously"
                 ) from err
 
+        if (protocol := self._protocol) is None:
+            raise ReolinkConnectionError(f"Baichuan host {self._host}: cannot send cmd_id {cmd_id}, {self.con_type.value.upper()} connection is not open")
+
         # set the receive future
-        self.receive_futures[(cmd_id, full_mess_id)] = self._loop.create_future()
+        receive_futures = protocol.receive_futures
+        receive_future = self._loop.create_future()
+        receive_futures[(cmd_id, full_mess_id)] = receive_future
 
         if log_mess:
             _LOGGER.debug(log_mess)
@@ -157,7 +162,7 @@ class BaichuanBaseConnection:
             async with asyncio.timeout(timeout):
                 async with self._mutex:
                     self._write(data, cmd_id, full_mess_id)
-                response = await self.receive_futures[(cmd_id, full_mess_id)]
+                response = await receive_future
         except ReolinkTimeoutError:
             if self.con_type == ConnectionEnum.udp:
                 # most likely the camera has gone to sleep and the connection is lost, reastablish a fresh connection.
@@ -178,9 +183,9 @@ class BaichuanBaseConnection:
             _LOGGER.debug("Baichuan host %s: cmd_id %s mess_id %s got cancelled", self._host, cmd_id, full_mess_id)
             raise
         finally:
-            if (receive_future := self.receive_futures.pop((cmd_id, full_mess_id), None)) is not None:
-                if not receive_future.done():
-                    receive_future.cancel()
+            if (popped_future := receive_futures.pop((cmd_id, full_mess_id), None)) is not None:
+                if not popped_future.done():
+                    popped_future.cancel()
                 self.time_send = self.time_recv
 
         return response
@@ -290,10 +295,12 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
         if cmd_futures:
             exc = exc_class(f"Baichuan host {self._host}: received a message {err_mess}")
             if cmd_id is not None and mess_id is not None and (receive_future := self.receive_futures.get((cmd_id, mess_id))) is not None:
-                receive_future.set_exception(exc)
+                if not receive_future.done():
+                    receive_future.set_exception(exc)
             else:
                 for receive_future in cmd_futures:
-                    receive_future.set_exception(exc)
+                    if not receive_future.done():
+                        receive_future.set_exception(exc)
         else:
             _LOGGER.debug("Baichuan host %s: received unrequested message %s, dropping", self._host, err_mess)
 
@@ -321,6 +328,7 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
                 self._data = self._data + data
             elif self._is_header_start(data):
                 self._data = data
+                self.time_recv = time_now()
                 _LOGGER.debug("Baichuan host %s: received start of magic header but less then 4 bytes, waiting for the rest", self._host)
                 return
             else:
@@ -348,6 +356,9 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
     def parse_bc_data(self) -> None:
         """Parse received data"""
         data_len = len(self._data)
+        if data_len >= 4 and not self._is_header(self._data):
+            self._set_error(f"with invalid magic header: {self._data[0:4].hex()}", UnexpectedDataError)
+            return
         if data_len < 20:
             # do not clear self._data, wait for the rest of the data
             _LOGGER.debug("Baichuan host %s: received start of header but less then 20 bytes, waiting for the rest", self._host)
@@ -388,6 +399,14 @@ class BaichuanBaseClientProtocol(asyncio.BaseProtocol):
         # correct rec_payload_offset
         if rec_payload_offset == 0:
             rec_payload_offset = rec_len_body
+        elif rec_payload_offset > rec_len_body:
+            self._set_error(
+                f"with payload offset {rec_payload_offset} larger than body length {rec_len_body}",
+                UnexpectedDataError,
+                rec_cmd_id,
+                rec_mess_id,
+            )
+            return
 
         # extract data chunk
         len_chunk = rec_len_body + len_header

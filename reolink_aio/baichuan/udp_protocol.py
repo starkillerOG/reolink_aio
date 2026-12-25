@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from inspect import CORO_CREATED, getcoroutinestate
 from math import ceil
 from random import randint
 from socket import AF_INET, IPPROTO_UDP
 from time import time as time_now
-from typing import TYPE_CHECKING, Coroutine
+from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree as XML
 
 from ..const import TIMEOUT, UNKNOWN
@@ -95,7 +94,7 @@ class BaichuanUdpConnection(BaichuanBaseConnection):
             self._local_port = 0
 
         transport, protocol = await self._loop.create_datagram_endpoint(
-            lambda: BaichuanUdpClientProtocol(self._loop, self._host, self.drop_connection(), self.received_ack, self._push_callback, self._close_callback),
+            lambda: BaichuanUdpClientProtocol(self._loop, self._host, self.drop_connection, self.received_ack, self._push_callback, self._close_callback),
             local_addr=("0.0.0.0", self._local_port),
             reuse_port=False,
             family=AF_INET,
@@ -232,10 +231,6 @@ class BaichuanUdpConnection(BaichuanBaseConnection):
             _LOGGER.debug("Baichuan host %s:%s>%s: send UDP disconnect message: %s", self._host, self._local_port, self._port, body)
             await super().send_without_wait(mess, timeout=5)
 
-        if self._protocol is not None and self._protocol.drop_coroutine is not None and getcoroutinestate(self._protocol.drop_coroutine) == CORO_CREATED:
-            # cleanup the coroutine in case it was not awaited
-            self._protocol.drop_coroutine.close()
-
         if self._send_packets or self._send_queue:
             _LOGGER.debug("Baichuan host %s: dropping %s UDP packets waiting on an ACK or to be send", self._host, len(self._send_packets) + len(self._send_queue))
         self._clear_send_buffer()
@@ -347,13 +342,14 @@ class BaichuanUdpClientProtocol(BaichuanBaseClientProtocol, asyncio.DatagramProt
         self,
         loop: asyncio.AbstractEventLoop,
         host: str,
-        drop_coroutine: Coroutine,
+        drop_callback: Callable[[], Coroutine[Any, Any, None]],
         received_ack: Callable[[int, bytes], None],
         push_callback: Callable[[int, bytes, int, bytes], None] | None = None,
         close_callback: Callable[[ConnectionEnum], None] | None = None,
     ) -> None:
         super().__init__(loop, host, push_callback, close_callback)
-        self.drop_coroutine = drop_coroutine
+        self._drop_callback = drop_callback
+        self._dropping: bool = False
         self.received_ack = received_ack
         self._loop = loop
         self.con_type = ConnectionEnum.udp
@@ -373,6 +369,7 @@ class BaichuanUdpClientProtocol(BaichuanBaseClientProtocol, asyncio.DatagramProt
         self._recv_seq_id = -1
         self._send_seq_id = -1
         self._last_ack = 0
+        self._dropping = False
         super().connection_lost(exc)
         self.host_id = None
         self.client_id = None
@@ -424,8 +421,8 @@ class BaichuanUdpClientProtocol(BaichuanBaseClientProtocol, asyncio.DatagramProt
                 self.parse_udp_ack(port)
             elif self._udp_data[0:4].hex() == MAGIC_UDP_CON:
                 self.parse_udp_connection(port)
-            elif len(self._udp_data) < 4 and any(bytes.fromhex(magic).startswith(self._data) for magic in MAGICS_UDP):
-                # do not clear self._data, wait for the rest of the data
+            elif len(self._udp_data) < 4 and any(bytes.fromhex(magic).startswith(self._udp_data) for magic in MAGICS_UDP):
+                # do not clear self._udp_data, wait for the rest of the data
                 _LOGGER.debug("Baichuan host %s: received start of UDP magic header but less then 4 bytes, waiting for the rest", self._host)
                 return
             else:
@@ -500,7 +497,7 @@ class BaichuanUdpClientProtocol(BaichuanBaseClientProtocol, asyncio.DatagramProt
                         # re-insert data in front and continue processing
                         self._udp_data = next_pakket + self._udp_data
                         self.parse_udp_data(port)
-                    for mem_seq_id in self._seq_data:
+                    for mem_seq_id in list(self._seq_data):
                         if mem_seq_id <= self._recv_seq_id:
                             _LOGGER.warning("Baichuan host %s: UDP seq_id %s already processed but still in stored memory, clearing", self._host, mem_seq_id)
                             self._seq_data.pop(mem_seq_id)
@@ -612,7 +609,9 @@ class BaichuanUdpClientProtocol(BaichuanBaseClientProtocol, asyncio.DatagramProt
                     elif child.tag == "D2C_DISC":
                         if _LOGGER.isEnabledFor(logging.DEBUG):
                             _LOGGER.debug("Baichuan host %s: received UDP disconnect message with mess_id %s:\n%s", self._host, rec_mess_id, pretty_xml(mess))
-                        self._loop.create_task(self.drop_coroutine)
+                        if not self._dropping:
+                            self._dropping = True
+                            self._loop.create_task(self._drop_callback())
                     elif child.tag == "D2C_S_R" and len(udp_futures) == 1 and receive_future is None:
                         exp_mess_id, receive_future = next(iter(udp_futures.items()))
                         _LOGGER.debug(
