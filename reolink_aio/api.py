@@ -598,10 +598,14 @@ class Host:
 
     def hdd_storage(self, index) -> float:
         """Return the amount of storage used in %."""
-        if index >= len(self._hdd_info):
+        if index < 0 or index >= len(self._hdd_info):
             return 0
 
-        return round(100 * (1 - self._hdd_info[index].get("size", 1) / self._hdd_info[index].get("capacity", 1)), 2)
+        capacity = self._hdd_info[index].get("capacity", 1)
+        if capacity <= 0:
+            return 0
+
+        return round(100 * (1 - self._hdd_info[index].get("size", 1) / capacity), 2)
 
     def hdd_type(self, index) -> str:
         """Return the storage type, 'SD', 'HDD' or 'unknown'."""
@@ -3161,13 +3165,20 @@ class Host:
                         translation_key="firmware_rate_limit",
                     ) from err
                 raise err
-            with ZipFile(BytesIO(await response.read()), "r") as zip_file:
-                for info in zip_file.infolist():
-                    if info.filename.endswith(".pak") or info.filename.endswith(".paks"):
-                        firmware_pak = zip_file.read(info)
-                        firmware_name = basename(info.filename)
-                        break
-            response.release()
+            firmware_pak: bytes | None = None
+            firmware_name = ""
+            try:
+                with ZipFile(BytesIO(await response.read()), "r") as zip_file:
+                    for info in zip_file.infolist():
+                        if info.filename.endswith(".pak") or info.filename.endswith(".paks"):
+                            firmware_pak = zip_file.read(info)
+                            firmware_name = basename(info.filename)
+                            break
+            finally:
+                response.release()
+
+            if firmware_pak is None:
+                raise UnexpectedDataError(f"Downloaded firmware archive for {self.camera_name(channel)} did not contain a .pak/.paks file")
 
             _LOGGER.debug("Downloaded firmware for %s: %s", self.camera_name(channel), firmware_name)
             self._sw_upload_progress[channel] = 4
@@ -3215,7 +3226,10 @@ class Host:
                         payload.headers.pop(aiohttp.hdrs.CONTENT_LENGTH, None)
 
                         response = await self._aiohttp_session.post(url=self._url, data=mpwriter, params=param, allow_redirects=False, timeout=self._timeout)
-                        data = await response.text(encoding="utf-8")
+                        try:
+                            data = await response.text(encoding="utf-8")
+                        finally:
+                            response.release()
 
                     json_data = json_loads(data)
                     if json_data[0]["code"] != 0 or json_data[0].get("value", {}).get("rspCode", 0) != 200:
@@ -6295,6 +6309,8 @@ class Host:
         if self._aiohttp_session.closed:
             self._aiohttp_session = self._get_aiohttp_session()
 
+        response: aiohttp.ClientResponse | None = None
+        return_response = False
         try:
             data: bytes | str
             if expected_response_type == "image/jpeg":
@@ -6353,6 +6369,7 @@ class Host:
                     except Exception:
                         detail = ""
                     response.release()
+                    response = None
                     await self.expire_session()
                     if cred_err and cur_command == "Login":
                         raise CredentialsInvalidError(f"Host {self._host}:{self._port}: Invalid credentials during login, '{detail}'")
@@ -6368,7 +6385,6 @@ class Host:
                     return await self.send(body, param, expected_response_type, retry)
 
             if is_login_logout and response.status == 300:
-                response.release()
                 raise ApiError(
                     f"API returned HTTP status ERROR code {response.status}/{response.reason}, this may happen if you use HTTP and the camera expects HTTPS",
                     rspCode=response.status,
@@ -6377,11 +6393,11 @@ class Host:
             if response.status in [404, 502] and retry > 0:
                 _LOGGER.debug("Host %s:%s: %s/%s response, trying to login again and retry the command.", self._host, self._port, response.status, response.reason)
                 response.release()
+                response = None
                 await self.expire_session()
                 return await self.send(body, param, expected_response_type, retry)
 
             if response.status >= 400 or (is_login_logout and response.status != 200):
-                response.release()
                 raise ApiError(f"API returned HTTP status ERROR code {response.status}/{response.reason}", rspCode=response.status)
 
             expected_content_type: list[str] = [expected_response_type]
@@ -6391,7 +6407,6 @@ class Host:
                 # Reolink typo "apolication/octet-stream" instead of "application/octet-stream"
                 expected_content_type = ["application/octet-stream", "apolication/octet-stream"]
             if response.content_type not in expected_content_type:
-                response.release()
                 err_mess = f"Expected type '{expected_content_type[0]}' but received '{response.content_type}'"
                 if response.content_type == "text/html":
                     if isinstance(data, bytes):
@@ -6410,9 +6425,9 @@ class Host:
 
             if expected_response_type == "application/octet-stream":
                 # response needs to be read or released from the calling function
+                return_response = True
                 return response
 
-            response.release()
             raise InvalidContentTypeError(f"Expected {expected_response_type}, unexpected data received: {data!r}")
         except (aiohttp.ClientConnectorError, aiohttp.ClientOSError, aiohttp.ServerConnectionError, aiohttp.ClientPayloadError) as err:
             if retry <= 0:
@@ -6425,8 +6440,10 @@ class Host:
             return await self.send(body, param, expected_response_type, retry)
         except UnicodeDecodeError as err:
             if retry <= 0:
+                content_type = response.content_type if response is not None else "unknown"
+                charset = response.charset if response is not None else "unknown"
                 raise InvalidContentTypeError(
-                    f"Error decoding response to text: {str(err)}, from commands {cmds}, " f"content type '{response.content_type}', charset '{response.charset}'"
+                    f"Error decoding response to text: {str(err)}, from commands {cmds}, " f"content type '{content_type}', charset '{charset}'"
                 ) from err
             if retry == 1 and len(body) > 1 and expected_response_type == "json":
                 _LOGGER.debug(
@@ -6485,6 +6502,9 @@ class Host:
             _LOGGER.error('Host %s:%s: unknown exception "%s" occurred, traceback:\n%s\n', self._host, self._port, str(err), traceback.format_exc())
             await self.expire_session()
             raise err
+        finally:
+            if response is not None and not return_response:
+                response.release()
 
     async def _parse_json(
         self,
@@ -6755,27 +6775,28 @@ class Host:
         try:
             async with asyncio.timeout(com_timeout_sec):
                 data = await response.text()
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                _LOGGER_DATA.debug("%s reolink.com response: %s\n", self.nvr_name, data)
+
+            try:
+                json_data = json_loads(data)
+            except (TypeError, JSONDecodeError) as err:
+                raise InvalidContentTypeError(f"Error translating JSON response: {str(err)}, from {URL}, " f"content type '{response.content_type}', data:\n{data}\n") from err
+
+            if json_data is None:
+                raise NoDataError(f"Request to {URL} returned no data: {data}")
+
+            resp_code = json_data.get("result", {}).get("code", 0)
+            if resp_code != 0:
+                raise ApiError(f"Request to {URL} returned error code {resp_code}, data:\n{json_data}", rspCode=resp_code)
+
+            return json_data
         except (aiohttp.ClientConnectorError, aiohttp.ClientOSError, aiohttp.ServerConnectionError) as err:
             raise ReolinkConnectionError(f"Connetion error reading response from {URL}: {str(err)}") from err
         except asyncio.TimeoutError as err:
             raise ReolinkTimeoutError(f"Timeout reading response from {URL}: {str(err)}") from err
-
-        if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER_DATA.debug("%s reolink.com response: %s\n", self.nvr_name, data)
-
-        try:
-            json_data = json_loads(data)
-        except (TypeError, JSONDecodeError) as err:
-            raise InvalidContentTypeError(f"Error translating JSON response: {str(err)}, from {URL}, " f"content type '{response.content_type}', data:\n{data}\n") from err
-
-        if json_data is None:
-            raise NoDataError(f"Request to {URL} returned no data: {data}")
-
-        resp_code = json_data.get("result", {}).get("code", 0)
-        if resp_code != 0:
-            raise ApiError(f"Request to {URL} returned error code {resp_code}, data:\n{json_data}", rspCode=resp_code)
-
-        return json_data
+        finally:
+            response.release()
 
     ##############################################################################
     # WEBHOOK managing
@@ -6972,7 +6993,10 @@ class Host:
                         timeout=timeout,
                     )
 
-                response_text = await response.text()
+                try:
+                    response_text = await response.text()
+                finally:
+                    response.release()
 
             _LOGGER.debug(
                 "Host %s:%s: subscription got response status: %s. Payload:\n%s\n",
