@@ -212,6 +212,7 @@ class HubToneEnum(Enum):
     operetta = 7
     moonlight = 8
     waybackhome = 9
+    custom = 10
 
 
 class HardwiredChimeTypeEnum(Enum):
