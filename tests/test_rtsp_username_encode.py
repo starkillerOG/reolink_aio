@@ -76,3 +76,21 @@ class TestRtspUsernameEncode(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(host._rtsp_subStream[0], "rtsp://my%20user:p%40ss@192.168.1.10:554/h264Preview_01_sub")
         finally:
             await host._aiohttp_session.close()
+
+    async def test_autotrack_and_fallback_rtsp_urls_encode_username(self) -> None:
+        host = await self._make_host("my user", "p@ss")
+        try:
+            autotrack_url = await host.get_rtsp_stream_source(0, stream="autotrack", check=False)
+            self.assertEqual(autotrack_url, "rtsp://my%20user:p%40ss@192.168.1.10:554/Preview_01_autotrack")
+
+            with patch.object(host, "_check_rtsp_url", new=AsyncMock(side_effect=[False, True])) as mock_check:
+                h265_url = await host.get_rtsp_stream_source(0, stream="sub", check=True)
+            self.assertEqual(h265_url, "rtsp://my%20user:p%40ss@192.168.1.10:554/h265Preview_01_sub")
+            self.assertEqual(mock_check.call_count, 2)
+
+            with patch.object(host, "_check_rtsp_url", new=AsyncMock(side_effect=[False, False, True])) as mock_check:
+                fallback_url = await host.get_rtsp_stream_source(0, stream="sub", check=True)
+            self.assertEqual(fallback_url, "rtsp://my%20user:p%40ss@192.168.1.10:554/Preview_01_sub")
+            self.assertEqual(mock_check.call_count, 3)
+        finally:
+            await host._aiohttp_session.close()
