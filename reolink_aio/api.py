@@ -179,6 +179,7 @@ class Host:
         self._username: str = username
         self._password: str = password
         self.valid_password()  # Check for special chars in password
+        self._enc_username = parse.quote(self._username, safe="")
         self._enc_password = parse.quote(self._password, safe="")
         self._token: Optional[str] = None
         self._lease_time: Optional[datetime] = None
@@ -3477,7 +3478,7 @@ class Host:
             # save the first tried URL (based on camera capabilities) in case all attempts fail
             self._rtsp_verified[channel][stream] = url
 
-        url_clean = url.replace(f"{self._username}:{self._enc_password}@", "")
+        url_clean = url.replace(f"{self._enc_username}:{self._enc_password}@", "")
 
         backchannel: bool | None = None
         try:
@@ -3544,7 +3545,7 @@ class Host:
         channel_str = f"{channel + 1:02d}"
 
         if stream == "autotrack" or self.baichuan_only:
-            url = f"rtsp://{self._username}:{self._enc_password}@{self._host}:{self._rtsp_port}/Preview_{channel_str}_{stream}"
+            url = f"rtsp://{self._enc_username}:{self._enc_password}@{self._host}:{self._rtsp_port}/Preview_{channel_str}_{stream}"
             if not check:
                 return url
             if await self._check_rtsp_url(url, channel, stream):
@@ -3585,19 +3586,19 @@ class Host:
             )
             encoding = "h264"
 
-        # RTSP needs encoded password
-        url = f"rtsp://{self._username}:{self._enc_password}@{self._host}:{self._rtsp_port}/{encoding}Preview_{channel_str}_{stream}"
+        # RTSP needs encoded credentials
+        url = f"rtsp://{self._enc_username}:{self._enc_password}@{self._host}:{self._rtsp_port}/{encoding}Preview_{channel_str}_{stream}"
         if not check:
             return url
         if await self._check_rtsp_url(url, channel, stream):
             return url
 
         encoding = "h265" if encoding == "h264" else "h264"
-        url = f"rtsp://{self._username}:{self._enc_password}@{self._host}:{self._rtsp_port}/{encoding}Preview_{channel_str}_{stream}"
+        url = f"rtsp://{self._enc_username}:{self._enc_password}@{self._host}:{self._rtsp_port}/{encoding}Preview_{channel_str}_{stream}"
         if await self._check_rtsp_url(url, channel, stream):
             return url
 
-        url = f"rtsp://{self._username}:{self._enc_password}@{self._host}:{self._rtsp_port}/Preview_{channel_str}_{stream}"
+        url = f"rtsp://{self._enc_username}:{self._enc_password}@{self._host}:{self._rtsp_port}/Preview_{channel_str}_{stream}"
         if await self._check_rtsp_url(url, channel, stream):
             return url
 
@@ -4181,8 +4182,8 @@ class Host:
                     response_channel = data["value"]["rtspUrl"]["channel"]
                     mainStream = data["value"]["rtspUrl"]["mainStream"]
                     subStream = data["value"]["rtspUrl"]["subStream"]
-                    self._rtsp_mainStream[channel] = mainStream.replace("rtsp://", f"rtsp://{self._username}:{self._enc_password}@")
-                    self._rtsp_subStream[channel] = subStream.replace("rtsp://", f"rtsp://{self._username}:{self._enc_password}@")
+                    self._rtsp_mainStream[channel] = mainStream.replace("rtsp://", f"rtsp://{self._enc_username}:{self._enc_password}@")
+                    self._rtsp_subStream[channel] = subStream.replace("rtsp://", f"rtsp://{self._enc_username}:{self._enc_password}@")
 
                 elif data["cmd"] == "GetEmail":
                     self._email_settings[channel] = data["value"]["Email"]
