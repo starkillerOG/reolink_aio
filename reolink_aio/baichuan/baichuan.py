@@ -849,7 +849,11 @@ class Baichuan:
 
     def _parse_xml(self, cmd_id: int, xml: str, mess_id: int | None = None, sub_channel: int | None = None) -> None:
         """parce received xml"""
-        root = XML.fromstring(xml)
+        try:
+            root = XML.fromstring(xml)
+        except XML.ParseError as err:
+            _LOGGER.debug("Baichuan host %s: failed to parse XML for cmd_id %s: %s", self._host, cmd_id, err)
+            return
 
         state: Any
         channels: set[int | None] = {None}
@@ -1129,7 +1133,7 @@ class Baichuan:
                         _LOGGER.debug("Reolink %s TCP event channel %s, online: %s", self.http_api.nvr_name, channel, online)
                     self._channel_online[channel] = online
 
-        if cmd_id == 208:  # PowerLed/IrLights
+        elif cmd_id == 208:  # PowerLed/IrLights
             channel = self._get_channel_from_xml_element(root)
             if channel is None:
                 return
@@ -1885,6 +1889,7 @@ class Baichuan:
                 return
             self._webhook_subscribed = False
         finally:
+            self._webhook_subscribed = False
             if self._webhook_server is not None:
                 await self._webhook_server.stop()
 
@@ -2000,23 +2005,25 @@ class Baichuan:
             self._battery_close_task.cancel()
             self._battery_close_task = None
 
-        if self._logged_in and self._connection is not None:
-            # wait on responses of already send cmds
-            try:
-                async with asyncio.timeout(5):
-                    while self._connection.receive_futures:
-                        waiting_cmd_ids = self._connection.expected_cmd_ids
-                        _LOGGER.debug("Baichuan host %s: waiting for cmd_id %s before logout...", self._host, waiting_cmd_ids)
-                        await asyncio.wait(self._connection.receive_futures.values(), return_when=asyncio.ALL_COMPLETED)
-            except asyncio.TimeoutError:
-                _LOGGER.warning("Baichuan host %s: timeout of 5 sec waiting for cmd_id %s, continuing with logout", self._host, waiting_cmd_ids)
+        if self._connection is not None:
+            if self._logged_in:
+                # wait on responses of already send cmds
+                waiting_cmd_ids = ""
+                try:
+                    async with asyncio.timeout(5):
+                        while self._connection.receive_futures:
+                            waiting_cmd_ids = self._connection.expected_cmd_ids
+                            _LOGGER.debug("Baichuan host %s: waiting for cmd_id %s before logout...", self._host, waiting_cmd_ids)
+                            await asyncio.wait(self._connection.receive_futures.values(), return_when=asyncio.ALL_COMPLETED)
+                except asyncio.TimeoutError:
+                    _LOGGER.warning("Baichuan host %s: timeout of 5 sec waiting for cmd_id %s, continuing with logout", self._host, waiting_cmd_ids)
 
-            try:
-                await self.send(cmd_id=2, body=xmls.LOGOUT_XML)
-            except (ReolinkConnectionError, ReolinkTimeoutSendACK):
-                _LOGGER.debug("Baichuan host %s: connection closed before logout confirmation", self._host)
-            except ReolinkError as err:
-                _LOGGER.error("Baichuan host %s: failed to logout: %s", self._host, err)
+                try:
+                    await self.send(cmd_id=2, body=xmls.LOGOUT_XML)
+                except (ReolinkConnectionError, ReolinkTimeoutSendACK):
+                    _LOGGER.debug("Baichuan host %s: connection closed before logout confirmation", self._host)
+                except ReolinkError as err:
+                    _LOGGER.error("Baichuan host %s: failed to logout: %s", self._host, err)
 
             try:
                 await self._connection.close()
@@ -3032,17 +3039,21 @@ class Baichuan:
         mess = await self.send(cmd_id=26, channel=channel)
         xml_body = XML.fromstring(mess)
 
-        val: int | str | None = None
+        changed = False
         if (val := param.get("dayNight")) is not None and (xml_val := xml_body.find("InputAdvanceCfg/DayNight/mode")) is not None:
             val = str(val).replace("&", "And")
             val = val[0].lower() + val[1:]
             xml_val.text = val
+            changed = True
         if (val := param.get("binningMode")) is not None and (xml_val := xml_body.find(".//binning_mode")) is not None:
             xml_val.text = str(val)
+            changed = True
         if (val := param.get("hdr")) is not None and (xml_val := xml_body.find(".//hdrSwitch")) is not None:
             xml_val.text = str(val)
+            changed = True
         if (val := param.get("exposure")) is not None and (xml_val := xml_body.find("InputAdvanceCfg/Exposure/mode")) is not None:
             xml_val.text = val.lower()
+            changed = True
         if (
             (val := param.get("antiFlicker")) is not None
             and (xml_val := xml_body.find("InputAdvanceCfg/PowerLineFrequency/mode")) is not None
@@ -3055,8 +3066,9 @@ class Baichuan:
             else:
                 xml_val.text = val
                 xml_val2.text = "1"
+            changed = True
 
-        if val is not None:
+        if changed:
             await self.send(cmd_id=25, channel=channel, body=xml_body)
 
         if (val := param.get("dayNightThreshold")) is not None:
