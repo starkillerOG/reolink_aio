@@ -908,7 +908,7 @@ class Host:
             if self.baichuan_only:
                 return ["15 Seconds", "30 Seconds", "1 Minute"]  # default for baichuan_only
             return []
-        time_list = self._recording_range[channel].get("postRec", [])
+        time_list = list(self._recording_range[channel].get("postRec", []))
         if self.supported(channel, "post_rec_ai"):
             time_list.append("Auto")
         return time_list
@@ -1432,37 +1432,38 @@ class Host:
         if not baichuan_available or (self.baichuan.https_enabled is None and self.baichuan.http_enabled is None):
             ports_to_try.extend([(443, True), (80, False)])
 
-        first_exc: LoginError | None = None
-        for port, https in ports_to_try:
-            self._port = port
-            self.enable_https(https)
-            try:
-                await self.login()
-                return
-            except LoginError as exc:
-                if first_exc is None:
-                    first_exc = exc
-
-        if first_exc is None:
-            first_exc = LoginError(f"HTTP(s) ports not enabled on host '{self._host}'")
-        if not baichuan_available:
-            # can not open ports without the baichuan protocol
-            raise first_exc
-
-        # check privacy mode
         try:
+            first_exc: LoginError | None = None
+            for port, https in ports_to_try:
+                self._port = port
+                self.enable_https(https)
+                try:
+                    await self.login()
+                    return
+                except LoginError as exc:
+                    if first_exc is None:
+                        first_exc = exc
+
+            if first_exc is None:
+                first_exc = LoginError(f"HTTP(s) ports not enabled on host '{self._host}'")
+            if not baichuan_available:
+                # can not open ports without the baichuan protocol
+                raise first_exc
+
+            # check privacy mode
             await self._check_privacy_mode()
-        except LoginPrivacyModeError:
+
+            if self.baichuan.https_enabled is None and self.baichuan.http_enabled is None:
+                raise LoginError(
+                    f"Reolink device '{self._host}' does not have a HTTPs API, "
+                    "a Reolink Home Hub or NVR is required to use this device with reolink_aio, "
+                    "connect this device to the Reolink Home Hub/NVR and connect to the Hub/NVR instead to access this device"
+                )
+        except Exception:
             self._port = original_port
             self._use_https = original_https
+            self.refresh_base_url()
             raise
-
-        if self.baichuan.https_enabled is None and self.baichuan.http_enabled is None:
-            raise LoginError(
-                f"Reolink device '{self._host}' does not have a HTTPs API, "
-                "a Reolink Home Hub or NVR is required to use this device with reolink_aio, "
-                "connect this device to the Reolink Home Hub/NVR and connect to the Hub/NVR instead to access this device"
-            )
 
         # open the HTTPs, RTSP and ONVIF ports if needed
         if (not self.baichuan.https_enabled and not self.baichuan.http_enabled) or not self.baichuan.rtsp_enabled or not self.baichuan.onvif_enabled:
@@ -2250,7 +2251,7 @@ class Host:
             _LOGGER.debug("Host %s:%s: Waking battery camera channels %s for the get_states update", self._host, self._port, wake_ch)
 
         def inc_wake(cmd: str, channel: int) -> bool:
-            return wake[channel] or cmd in NONE_WAKING_COMMANDS or not self.supported(channel, "battery")
+            return wake.get(channel, False) or cmd in NONE_WAKING_COMMANDS or not self.supported(channel, "battery")
 
         def inc_host_wake(cmd: str) -> bool:
             return all_wake or not any_battery or cmd in NONE_WAKING_COMMANDS
@@ -2497,7 +2498,7 @@ class Host:
         self.construct_capabilities(warnings=False)
 
         # Check for invalid NVT-IPC cameras
-        for channel in self._channels:
+        for channel in list(self._channels):
             if self.camera_name(channel) in {"NVT", "IPCAM"}:
                 body = [{"cmd": "GetChnTypeInfo", "action": 0, "param": {"channel": channel}}]
                 try:
@@ -5377,7 +5378,6 @@ class Host:
             await self.set_whiteled(channel, enable, 100, 3)
             return
 
-        await self.set_spotlight_lighting_schedule(channel, 0, 0, 0, 0)
         await self.set_whiteled(channel, enable, 100, 1)
 
     async def set_volume(
@@ -6074,13 +6074,15 @@ class Host:
         _LOGGER.debug("Response from cmd '%s' from %s:%s: %s", command, self._host, self._port, json_data)
 
         try:
-            if (json_data[0]["code"] != 0 or json_data[0].get("value", {}).get("rspCode", -1) != 200) and not json_data[0].get("Baichuan_fallback_succes", False):
+            value_dict: dict = json_data[0].get("value") or {}
+            if (json_data[0]["code"] != 0 or value_dict.get("rspCode", -1) != 200) and not json_data[0].get("Baichuan_fallback_succes", False):
                 _LOGGER.debug("ApiError for command '%s', response: %s", command, json_data)
-                err_mess: dict = json_data[0]["error"]
-                rspCode = json_data[0].get("value", err_mess)["rspCode"]
-                detail = json_data[0].get("value", err_mess).get("detail", "")
+                err_mess: dict = json_data[0].get("error") or {}
+                value_or_err = value_dict or err_mess
+                rspCode = value_or_err["rspCode"]
+                detail = value_or_err.get("detail", "")
                 raise ApiError(f"cmd '{command}': API returned error code {json_data[0]['code']}, response code {rspCode}/{detail}", rspCode=rspCode)
-        except KeyError as err:
+        except (KeyError, IndexError, TypeError, AttributeError) as err:
             raise UnexpectedDataError(f"Host {self._host}:{self._port}: received an unexpected response from command '{command}': {json_data}") from err
 
         if not getcmd and command[:3] == "Set":
@@ -6534,8 +6536,7 @@ class Host:
                 # back-off a bit, this is mostly caused by a timeout error because the camera is too busy
                 await asyncio.sleep(5)
             # filter out the already succeded baichuan fallbacks/broken cmds
-            for idx in sorted(filtered_idxs, reverse=True):
-                body.pop(idx)
+            body = [cmd for idx, cmd in enumerate(body) if idx not in filtered_idxs]
             if is_global_timeout or retry == 1:
                 if is_global_timeout:
                     _LOGGER.debug(
@@ -7001,7 +7002,7 @@ class Host:
 
     async def subscribe(self, webhook_url: str | None = None, sub_type: Literal[SubType.push, SubType.long_poll] = SubType.push, retry: bool = False) -> None:
         """Subscribe to ONVIF events."""
-        headers = templates.HEADERS
+        headers = templates.HEADERS.copy()
         if sub_type == SubType.push:
             headers.update(templates.SUBSCRIBE_ACTION)
             template = templates.SUBSCRIBE_XML
@@ -7100,7 +7101,7 @@ class Host:
         if not self.subscribed(sub_type):
             raise SubscriptionError(f"Host {self._host}:{self._port}: failed to renew {sub_type} subscription, not previously subscribed")
 
-        headers = templates.HEADERS
+        headers = templates.HEADERS.copy()
         headers.update(templates.RENEW_ACTION)
         template = templates.RENEW_XML
 
@@ -7160,7 +7161,7 @@ class Host:
         if not self.subscribed(SubType.long_poll):
             raise SubscriptionError(f"Host {self._host}:{self._port}: failed to request pull point message, not yet subscribed")
 
-        headers = templates.HEADERS
+        headers = templates.HEADERS.copy()
         headers.update(templates.PULLMESSAGE_ACTION)
         template = templates.PULLMESSAGE_XML
 
@@ -7201,7 +7202,7 @@ class Host:
             return
 
         if sub_type in self._subscription_manager_url:
-            headers = templates.HEADERS
+            headers = templates.HEADERS.copy()
             headers.update(templates.UNSUBSCRIBE_ACTION)
             template = templates.UNSUBSCRIBE_XML
 
@@ -7228,7 +7229,7 @@ class Host:
         if self._is_nvr and sub_type in [SubType.push, SubType.all]:
             _LOGGER.debug("Attempting to unsubscribe previous (dead) sessions notifications...")
 
-            headers = templates.HEADERS
+            headers = templates.HEADERS.copy()
             headers.update(templates.UNSUBSCRIBE_ACTION)
             template = templates.UNSUBSCRIBE_XML
 
