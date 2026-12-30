@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ssl
 from calendar import monthrange
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
@@ -12,6 +13,7 @@ from inspect import getmembers
 from math import ceil
 from time import time as time_now
 from typing import TYPE_CHECKING, Any, Coroutine, Literal, overload
+from urllib.parse import urlsplit
 from xml.etree import ElementTree as XML
 
 from Cryptodome.Cipher import AES
@@ -94,6 +96,7 @@ _LOGGER = logging.getLogger(__name__)
 KEEP_ALLIVE_INTERVAL = 30  # seconds
 MIN_KEEP_ALLIVE_INTERVAL = 9  # seconds
 BATTERY_CLOSE_TIME = 5  # seconds
+WEBHOOK_TLS_CHECK_TIMEOUT = 5  # seconds
 MAX_MESS_SIZE = 38000  # bytes, max size of message including header. If mess size exceeds 40.000, the connection is closed by the camera.
 
 AI_DETECTS = {"people", "vehicle", "dog_cat", "state"}
@@ -177,6 +180,7 @@ class Baichuan:
         self._subscribed: bool = False
         self._webhook_subscribed: bool = False
         self._webhook_server: WebhookServer | None = None
+        self._webhook_tls_1_2_refused: dict[str, bool] = {}
         self._events_active: bool = False
         self._keepalive_task: asyncio.Task | None = None
         self._keepalive_interval: float = KEEP_ALLIVE_INTERVAL
@@ -1847,6 +1851,49 @@ class Baichuan:
             return
         self._battery_close_task = self._loop.create_task(self._battery_close_loop())
 
+    async def _webhook_refuses_tls_1_2(self, url: str) -> bool:
+        """Return True if a https webhook URL refuses TLS 1.2 (the only TLS version supported by the webhook client of Reolink battery cameras) but accepts newer TLS."""
+        try:
+            url_parts = urlsplit(url)
+            host, port = url_parts.hostname, url_parts.port or 443
+        except ValueError:
+            return False
+        if url_parts.scheme != "https" or not host:
+            return False
+        key = f"{host}:{port}"
+        if key in self._webhook_tls_1_2_refused:
+            return self._webhook_tls_1_2_refused[key]
+
+        async def tls_accepted(max_version: ssl.TLSVersion) -> bool:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            context.maximum_version = max_version
+            try:
+                async with asyncio.timeout(WEBHOOK_TLS_CHECK_TIMEOUT):
+                    _, writer = await asyncio.open_connection(host, port, ssl=context, server_hostname=host)
+            except OSError:  # includes ssl.SSLError, ConnectionError and TimeoutError
+                return False
+            writer.close()
+            return True
+
+        tls_1_2 = await tls_accepted(ssl.TLSVersion.TLSv1_2)
+        tls_max = None if tls_1_2 else await tls_accepted(ssl.TLSVersion.MAXIMUM_SUPPORTED)
+        _LOGGER.debug(
+            "Baichuan host %s: webhook server %s accepts TLS 1.2: %s, accepts newer TLS: %s", self._host, key, tls_1_2, "not checked" if tls_max is None else tls_max
+        )
+        refused = tls_1_2 is False and tls_max is True
+        if refused:
+            _LOGGER.warning(
+                "Reolink %s: webhook server %s refuses TLS 1.2, battery model '%s' only supports TLS 1.2 for webhook pushes, using the internal HTTP webhook server "
+                "of reolink_aio instead, allow TLS 1.2 on the webhook server (reverse proxy or Home Assistant SSL profile) to solve this",
+                self.http_api.nvr_name,
+                key,
+                self.http_api.model,
+            )
+        self._webhook_tls_1_2_refused[key] = refused
+        return refused
+
     async def _subscribe_webhook(self, url: str = "") -> None:
         """Subscribe to baichuan webhook"""
         if self._webhook_subscribed:
@@ -1855,7 +1902,7 @@ class Baichuan:
         if not self.supported(None, "bc_webhook"):
             raise NotSupportedError(f"Battery model '{self.http_api.model}', firmware {self.http_api.sw_version} does not support webhooks, no motion/AI push updates")
 
-        if not url:
+        if not url or await self._webhook_refuses_tls_1_2(url):
             # start a internall webhook server and use that
             if self._webhook_server is None:
                 self._webhook_server = WebhookServer(host=self._host, push_callback=self.webhook_push_callback)
