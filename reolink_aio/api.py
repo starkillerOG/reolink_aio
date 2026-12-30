@@ -1749,6 +1749,8 @@ class Host:
             self._add_capability("reboot")
 
         # Baichuan capabilities
+        for channel in self._stream_channels:
+            self._capabilities[channel] = {sub_ch: set() for sub_ch in self.sub_channels(channel)}  # reset to empty set
         for ch, cap_dict in self.baichuan.capabilities.items():
             for sub_ch, bc_cap_set in cap_dict.items():
                 cap_set = self._capabilities.setdefault(ch, {}).setdefault(sub_ch, set())
