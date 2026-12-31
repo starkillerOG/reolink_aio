@@ -233,7 +233,7 @@ class MediaStream:
         duration: expected duration in seconds, the complete playlist is written at the start so a player can seek in the full timeline.
 
         The mp4 has one fragment (moof + mdat) per keyframe and nothing is re-encoded, a segment consists of whole fragments.
-        The segments in the playlist all have the same duration: a whole number of times the time between the first two keyframes.
+        The segments in the playlist all have the same duration: a multiple of the first positive keyframe interval.
         Each fragment goes in the segment of its keyframe time, so segments stay at their place in the playlist when the keyframe interval changes.
         """
         init = b""  # ftyp + moov
@@ -242,7 +242,7 @@ class MediaStream:
         segment: list[bytes] = []  # fragments of the segment being received
         index = 0  # index of the segment being received
         N_segments = 0  # number of segments in the playlist, 0 until the playlist.m3u8 is written
-        interval = 0.0  # seconds between the first two keyframes
+        interval = 0.0  # seconds between the first two distinct keyframe timestamps
         segment_duration = 0.0  # always a multiple of interval
 
         async with aclosing(self.stream_mp4(chunks, ffmpeg, duration)) as mp4_stream, aclosing(_mp4_stream_boxes(mp4_stream)) as boxes:
@@ -260,9 +260,13 @@ class MediaStream:
                         # yield the playlist.m3u8 and init.mp4, only runs once
                         if len(pending) < 2:
                             continue
-                        interval = pending[1][0] - pending[0][0]
+                        interval = pending[-1][0] - pending[0][0]
+                        # A recording can start with two keyframes at the same timestamp.
+                        # Keep both fragments and wait for one more, bounding the startup buffer.
+                        if interval == 0 and len(pending) == 2:
+                            continue
                         if interval <= 0:
-                            raise UnexpectedDataError(f"Media stream HLS: unexpected time of {interval} s between the first two keyframes")
+                            raise UnexpectedDataError(f"Media stream HLS: unexpected time of {interval} s between initial keyframes")
                         segment_duration = max(1, round(segment_length / interval)) * interval
                         # The recording starts at the first keyframe at/after the requested start, so it can be up to one interval shorter than requested.
                         # A segment in the playlist that is never received would stall the player, a longer recording is no problem,
@@ -284,7 +288,7 @@ class MediaStream:
                     pending.clear()
 
         if pending:
-            # only one fragment received: a single segment
+            # Only one distinct keyframe timestamp: keep all fragments in a single segment.
             yield HLS_PLAYLIST, _hls_playlist([duration])
             yield HLS_INIT, init
             segment = [fragment for _time, fragment in pending]
