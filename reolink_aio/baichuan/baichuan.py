@@ -414,8 +414,11 @@ class Baichuan:
         except ApiError as err:
             if retry <= 0 or err.rspCode != 400 or cmd_id == 2:
                 raise err
-            _LOGGER.debug("%s, trying again in 1.5 s", str(err))
-            await asyncio.sleep(1.5)  # give the battery cam time to wake
+            if self._may_be_sleeping(channel):
+                _LOGGER.debug("%s, trying again in 1.5 s", str(err))
+                await asyncio.sleep(1.5)  # give the battery cam time to wake
+            else:
+                _LOGGER.debug("%s, trying again", str(err))
             return await self.send(cmd_id, channel, sub_channel, body, extension, payload, enc_type, message_class, ch_id, mess_id, retry)
         except (ReolinkTimeoutError, ReolinkConnectionError) as err:
             if retry <= 0 or cmd_id == 2:
@@ -2627,6 +2630,13 @@ class Baichuan:
     def supported(self, channel: int | None, capability: str, sub_channel: int | None = None) -> bool:
         """Return if a capability is supported by a camera channel."""
         return capability in self.capabilities.get(channel, {}).get(sub_channel, set())
+
+    def _may_be_sleeping(self, channel: int | None) -> bool:
+        """Return if the camera on this channel, or for host commands any camera, runs on battery and could be sleeping"""
+        if not self._abilities:
+            return True  # not known yet
+        channels = self.http_api._channels if channel is None else [channel]
+        return any(self.api_version("battery", ch) > 0 for ch in channels)
 
     def api_version(self, capability: str, channel: int | None = None, sub_channel: int | None = None, no_key_return: int = 0) -> int:
         """Return the api version of a capability, 0=not supported, >0 is supported"""
