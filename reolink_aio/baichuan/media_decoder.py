@@ -16,7 +16,9 @@ from ..exceptions import InvalidParameterError, UnexpectedDataError
 _LOGGER = logging.getLogger(__name__)
 
 MAGIC_STREAM_HEADER = (b"1001", b"1002")
-MAGIC_VIDEO = (b"00dc", b"01dc")  # i-frame, p-frame
+MAGIC_I_FRAME = (b"00dc", b"10dc")  # first lens, second lens
+MAGIC_P_FRAME = (b"01dc", b"11dc")  # first lens, second lens
+MAGIC_VIDEO = (*MAGIC_I_FRAME, *MAGIC_P_FRAME)
 MAGIC_AUDIO = {b"05wb": "aac", b"01wb": "adpcm"}
 MAGICS = (*MAGIC_STREAM_HEADER, *MAGIC_VIDEO, *MAGIC_AUDIO)
 
@@ -113,7 +115,7 @@ class MediaStream:
                     self.duplicate_frames += 1
                     idx = next_idx
                     continue
-                i_frame = magic == MAGIC_VIDEO[0]
+                i_frame = magic in MAGIC_I_FRAME
                 if i_frame:
                     # Check for jumps backward in time (can happen at the border between two files saved on the camera storage, e.g. E1)
                     # Skip the frames until an i-frame which us-time is after the last decoded frame
