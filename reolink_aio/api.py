@@ -665,7 +665,7 @@ class Host:
         if self._token:
             redacted = redacted.replace(self._token, "<token>")
         for uid in self._uid.values():
-            redacted = redacted.replace(uid, "<uid>")
+            redacted = redacted.replace(uid.split("_")[0], "<uid>")
         return redacted
 
     ##############################################################################
@@ -6792,7 +6792,7 @@ class Host:
             self._aiohttp_session = self._get_aiohttp_session()
 
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("%s requesting reolink.com '%s'", self.nvr_name, URL)
+            _LOGGER.debug("%s requesting reolink.com '%s'", self.nvr_name, self.hide_password(URL))
 
         com_timeout_sec = 2 * self.timeout
         com_timeout = aiohttp.ClientTimeout(total=com_timeout_sec)
@@ -6800,17 +6800,17 @@ class Host:
             async with asyncio.timeout(com_timeout_sec + 5):
                 response = await self._aiohttp_session.get(url=URL, headers={"user-agent": user_agent}, timeout=com_timeout)
         except (aiohttp.ClientConnectorError, aiohttp.ClientOSError, aiohttp.ServerConnectionError) as err:
-            raise ReolinkConnectionError(f"Connetion error to {URL}: {str(err)}") from err
+            raise ReolinkConnectionError(f"Connetion error to {self.hide_password(URL)}: {str(err)}") from err
         except asyncio.TimeoutError as err:
-            raise ReolinkTimeoutError(f"Timeout requesting {URL}: {str(err)}") from err
+            raise ReolinkTimeoutError(f"Timeout requesting {self.hide_password(URL)}: {str(err)}") from err
 
         if response.status != 200:
             response.release()
-            raise ApiError(f"Request to {URL} returned HTTP status ERROR code {response.status}/{response.reason}", rspCode=response.status)
+            raise ApiError(f"Request to {self.hide_password(URL)} returned HTTP status ERROR code {response.status}/{response.reason}", rspCode=response.status)
 
         if response.content_type != expected_response_type:
             response.release()
-            raise InvalidContentTypeError(f"Request to {URL}, expected type '{expected_response_type}' but received '{response.content_type}'")
+            raise InvalidContentTypeError(f"Request to {self.hide_password(URL)}, expected type '{expected_response_type}' but received '{response.content_type}'")
 
         if expected_response_type == "application/octet-stream":
             return response
@@ -6819,9 +6819,9 @@ class Host:
             async with asyncio.timeout(com_timeout_sec):
                 data = await response.text()
         except (aiohttp.ClientConnectorError, aiohttp.ClientOSError, aiohttp.ServerConnectionError) as err:
-            raise ReolinkConnectionError(f"Connetion error reading response from {URL}: {str(err)}") from err
+            raise ReolinkConnectionError(f"Connetion error reading response from {self.hide_password(URL)}: {str(err)}") from err
         except asyncio.TimeoutError as err:
-            raise ReolinkTimeoutError(f"Timeout reading response from {URL}: {str(err)}") from err
+            raise ReolinkTimeoutError(f"Timeout reading response from {self.hide_password(URL)}: {str(err)}") from err
 
         if _LOGGER.isEnabledFor(logging.DEBUG):
             _LOGGER_DATA.debug("%s reolink.com response: %s\n", self.nvr_name, data)
@@ -6829,14 +6829,16 @@ class Host:
         try:
             json_data = json_loads(data)
         except (TypeError, JSONDecodeError) as err:
-            raise InvalidContentTypeError(f"Error translating JSON response: {str(err)}, from {URL}, " f"content type '{response.content_type}', data:\n{data}\n") from err
+            raise InvalidContentTypeError(
+                f"Error translating JSON response: {str(err)}, from {self.hide_password(URL)}, " f"content type '{response.content_type}', data:\n{data}\n"
+            ) from err
 
         if json_data is None:
-            raise NoDataError(f"Request to {URL} returned no data: {data}")
+            raise NoDataError(f"Request to {self.hide_password(URL)} returned no data: {data}")
 
         resp_code = json_data.get("result", {}).get("code", 0)
         if resp_code != 0:
-            raise ApiError(f"Request to {URL} returned error code {resp_code}, data:\n{json_data}", rspCode=resp_code)
+            raise ApiError(f"Request to {self.hide_password(URL)} returned error code {resp_code}, data:\n{json_data}", rspCode=resp_code)
 
         return json_data
 
