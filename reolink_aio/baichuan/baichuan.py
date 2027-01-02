@@ -1060,6 +1060,8 @@ class Baichuan:
             if channel is None:
                 return
             channels.add(channel)
+            # the XML does not contain the sub_channel, it is only known from the request
+            enc_settings = self.http_api._enc_settings.setdefault(channel, {}).setdefault(sub_channel, {})
             audio = 1
             if (main := root.find(".//mainStream")) is not None:
                 data = get_keys_from_xml(
@@ -1074,7 +1076,7 @@ class Baichuan:
                     },
                 )
                 data["vType"] = list(EncodingEnum)[data.get("vType_int", 0)].value
-                self.http_api._enc_settings.setdefault(channel, {}).setdefault("mainStream", {}).update(data)
+                enc_settings.setdefault("mainStream", {}).update(data)
                 audio = audio and data.get("audio", 0)
             if (subStream := root.find(".//subStream")) is not None:
                 data = get_keys_from_xml(
@@ -1089,10 +1091,10 @@ class Baichuan:
                     },
                 )
                 data["vType"] = list(EncodingEnum)[data.get("vType_int", 0)].value
-                self.http_api._enc_settings.setdefault(channel, {}).setdefault("subStream", {}).update(data)
+                enc_settings.setdefault("subStream", {}).update(data)
                 audio = audio and data.get("audio", 0)
-            self.http_api._enc_settings.setdefault(channel, {})["audio"] = audio
-            self.http_api._enc_settings[channel]["channel"] = channel
+            enc_settings["audio"] = audio
+            enc_settings["channel"] = channel
 
         elif cmd_id == 70:  # Ftp
             channel = self._get_channel_from_xml_element(root)
@@ -2340,6 +2342,8 @@ class Baichuan:
                         coroutines.append(("lens_type", (channel, sub_ch), self.get_lens_type(channel, sub_ch)))
                     if self.supported(channel, "ptz_guard", sub_ch):
                         coroutines.append(("ptz_guard", (channel, sub_ch), self.get_ptz_guard(channel, sub_ch)))
+                    if snapshot:
+                        coroutines.append(("enc", (channel, sub_ch), self.GetEnc(channel, sub_ch)))
                     if self.supported(channel, "privacy_mask_basic"):
                         coroutines.append(("privacy_mask", (channel, sub_ch), self.GetMask(channel, sub_ch)))
                     if self.supported(channel, "ptz_preset_basic", sub_ch):
@@ -2460,7 +2464,7 @@ class Baichuan:
                 # No camera stream/snapshots e.g. Floodlight WiFi
                 continue
 
-            if self.http_api._enc_settings.get(channel, {}).get("audio") is not None:
+            if self.http_api._enc_settings.get(channel, {}).get(None, {}).get("audio") is not None:
                 self._add_capability("audio", channel)
 
             if self.http_api.frame_rate(channel) is not None and (
@@ -2563,6 +2567,15 @@ class Baichuan:
                     if self.http_api.ptz_tilt_position(channel, sub_ch) is not None:
                         self._add_capability("ptz_position", channel, sub_ch)
                         self._add_capability("ptz_tilt_position", channel, sub_ch)
+                elif cmd_id == "enc":
+                    if self.http_api.frame_rate(channel, sub_channel=sub_ch) is not None and (
+                        len(self.http_api.frame_rate_list(channel, "main", sub_ch)) > 1 or len(self.http_api.frame_rate_list(channel, "sub", sub_ch)) > 1
+                    ):
+                        self._add_capability_sub("frame_rate", channel, sub_ch)
+                    if self.http_api.bit_rate(channel, sub_channel=sub_ch) is not None and (
+                        len(self.http_api.bit_rate_list(channel, "main", sub_ch)) > 1 or len(self.http_api.bit_rate_list(channel, "sub", sub_ch)) > 1
+                    ):
+                        self._add_capability_sub("bit_rate", channel, sub_ch)
                 elif cmd_id == "privacy_mask":
                     if self.http_api._privacy_mask.get(channel, {}).get(sub_ch, {}).get("area"):
                         self._add_capability_sub("privacy_mask", channel, sub_ch)
@@ -2800,6 +2813,10 @@ class Baichuan:
                         coroutines.append(self.get_ptz_guard(channel, sub_ch))
                     if self.supported(channel, "privacy_mask", sub_ch) and inc_cmd("GetMask", channel):
                         coroutines.append(self.GetMask(channel, sub_ch))
+                    if (
+                        self.supported(channel, "frame_rate", sub_ch) or self.supported(channel, "bit_rate", sub_ch) or self.http_api.supported(channel, "encoding", sub_ch)
+                    ) and inc_cmd("GetEnc", channel):
+                        coroutines.append(self.GetEnc(channel, sub_ch))
 
             if self.supported(channel, "pre_record") and inc_cmd("594", channel):
                 coroutines.append(self.get_pre_recording(channel))
@@ -2991,12 +3008,12 @@ class Baichuan:
         self.http_api._hdd_info = hdd_list
 
     @http_cmd("GetEnc")
-    async def GetEnc(self, channel: int) -> None:
+    async def GetEnc(self, channel: int, sub_channel: int | None = None, **_kwargs) -> None:
         """Get the encoding info of a channel"""
-        await self._send_and_parse(56, channel)
+        await self._send_and_parse(56, channel, sub_channel)
 
     @http_cmd("SetEnc")
-    async def SetEnc(self, channel: int | None = None, stream: str | None = None, encoding: str | None = None, **kwargs) -> None:
+    async def SetEnc(self, channel: int | None = None, stream: str | None = None, encoding: str | None = None, sub_channel: int | None = None, **kwargs) -> None:
         """Set the encoding info of a stream"""
         param = kwargs.get("Enc", {})
         param_sub = param.get("subStream", {})
@@ -3011,7 +3028,7 @@ class Baichuan:
         if channel is None:
             raise InvalidParameterError(f"Baichuan host {self._host}: SetEnc channel not defined")
 
-        mess = await self.send(cmd_id=56, channel=channel)
+        mess = await self.send(cmd_id=56, channel=channel, sub_channel=sub_channel)
         xml_body = XML.fromstring(mess)
 
         if stream is not None and encoding is not None:
@@ -3038,7 +3055,10 @@ class Baichuan:
             if main_frameRate is not None and (xml_main_framerate := xml_main.find(".//frame")) is not None:
                 xml_main_framerate.text = str(main_frameRate)
 
-        await self.send(cmd_id=57, channel=channel, body=xml_body)
+        await self.send(cmd_id=57, channel=channel, sub_channel=sub_channel, body=xml_body)
+        if sub_channel is not None:
+            # without sub_channel the encoding settings are refreshed using the HTTP API
+            await self.GetEnc(channel, sub_channel)
 
     @http_cmd(["GetImage", "GetIsp"])
     async def GetImage(self, channel: int, **_kwargs) -> None:

@@ -293,7 +293,7 @@ class Host:
         self._osd_settings: dict[int, dict] = {}
         self._push_settings: dict[int, dict] = {}
         self._webhook_settings: dict[int, dict] = {}
-        self._enc_settings: dict[int, dict] = {}
+        self._enc_settings: dict[int, dict[int | None, dict]] = {}  # channel -> sub_channel (None if no sub_channel) -> settings
         self._enc_range: dict[int, list[dict]] = {}
         self._ptz_patrol_settings: dict[int, dict] = {}
         self._ptz_guard_settings: dict[int, dict[int | None, dict]] = {}  # channel -> sub_channel (None if no sub_channel) -> settings
@@ -1055,15 +1055,13 @@ class Host:
 
         return self._sleep[channel]
 
-    def bit_rate(self, channel: int, stream: str | None = None) -> int | None:
-        if channel not in self._enc_settings:
-            return None
+    def bit_rate(self, channel: int, stream: str | None = None, sub_channel: int | None = None) -> int | None:
         if stream is None:
             stream = "main"
 
-        return self._enc_settings[channel][f"{stream}Stream"]["bitRate"]
+        return self._enc_settings.get(channel, {}).get(sub_channel, {}).get(f"{stream}Stream", {}).get("bitRate")
 
-    def bit_rate_list(self, channel: int, stream: str | None = None) -> list[int]:
+    def bit_rate_list(self, channel: int, stream: str | None = None, sub_channel: int | None = None) -> list[int]:
         if channel not in self._enc_range:
             return []
         if stream is None:
@@ -1071,7 +1069,7 @@ class Host:
         stream_str = f"{stream}Stream"
 
         enc_range = self._enc_range[channel][0]
-        height = self._enc_settings.get(channel, {}).get(stream_str, {}).get("height", 0)
+        height = self._enc_settings.get(channel, {}).get(sub_channel, {}).get(stream_str, {}).get("height", 0)
         ch_bit = 1 << channel
         # search for the correct encoding range
         for enc_range_i in self._enc_range[channel]:
@@ -1081,15 +1079,13 @@ class Host:
 
         return sorted(enc_range.get(stream_str, {}).get("bitRate", []))
 
-    def frame_rate(self, channel: int, stream: str | None = None) -> int | None:
-        if channel not in self._enc_settings:
-            return None
+    def frame_rate(self, channel: int, stream: str | None = None, sub_channel: int | None = None) -> int | None:
         if stream is None:
             stream = "main"
 
-        return self._enc_settings[channel][f"{stream}Stream"]["frameRate"]
+        return self._enc_settings.get(channel, {}).get(sub_channel, {}).get(f"{stream}Stream", {}).get("frameRate")
 
-    def frame_rate_list(self, channel: int, stream: str | None = None) -> list[int]:
+    def frame_rate_list(self, channel: int, stream: str | None = None, sub_channel: int | None = None) -> list[int]:
         if channel not in self._enc_range:
             return []
         if stream is None:
@@ -1097,7 +1093,7 @@ class Host:
         stream_str = f"{stream}Stream"
 
         enc_range = self._enc_range[channel][0]
-        height = self._enc_settings.get(channel, {}).get(stream_str, {}).get("height", 0)
+        height = self._enc_settings.get(channel, {}).get(sub_channel, {}).get(stream_str, {}).get("height", 0)
         ch_bit = 1 << channel
         # search for the correct encoding range
         for enc_range_i in self._enc_range[channel]:
@@ -1159,10 +1155,7 @@ class Host:
         return self._image_settings[channel]["Image"].get("hue")
 
     def audio_record(self, channel: int) -> bool:
-        if channel not in self._enc_settings:
-            return False
-
-        return self._enc_settings[channel]["audio"] == 1
+        return self._enc_settings.get(channel, {}).get(None, {}).get("audio") == 1
 
     def volume(self, channel: int) -> int:
         if channel not in self._audio_settings:
@@ -2051,6 +2044,13 @@ class Host:
             ch_body = []
             if cmd == "GetEnc":
                 ch_body = [{"cmd": "GetEnc", "action": 0, "param": {"channel": channel}}]
+                for sub_ch in self.sub_channels(channel):
+                    if sub_ch is None:
+                        continue
+                    try:
+                        await self.baichuan.GetEnc(channel, sub_ch)
+                    except ReolinkError as err:
+                        _LOGGER.debug("Host %s: error getting encoding of channel %s sub channel %s: %s", self._host, channel, sub_ch, err)
             elif cmd == "GetRtspUrl":
                 ch_body = [{"cmd": "GetRtspUrl", "action": 0, "param": {"channel": channel}}]
             elif cmd == "GetMask" and self.supported(channel, "privacy_mask"):
@@ -3439,8 +3439,8 @@ class Host:
         param["snapType"] = stream
 
         if stream == "sub":
-            height = self._enc_settings.get(channel, {}).get(f"{stream}Stream", {}).get("height")
-            width = self._enc_settings.get(channel, {}).get(f"{stream}Stream", {}).get("width")
+            height = self._enc_settings.get(channel, {}).get(sub_channel, {}).get(f"{stream}Stream", {}).get("height")
+            width = self._enc_settings.get(channel, {}).get(sub_channel, {}).get(f"{stream}Stream", {}).get("width")
             if height is not None and width is not None:
                 param["width"] = width
                 param["height"] = height
@@ -3514,17 +3514,17 @@ class Host:
 
         return f"rtmp://{self._host}:{self._rtmp_port}/bcs/channel{channel}_{stream}.bcs?channel={channel}&stream={stream_type}&token={self._token}"
 
-    async def get_encoding(self, channel: int, stream: str = "main") -> str:
+    async def get_encoding(self, channel: int, stream: str = "main", sub_channel: int | None = None) -> str:
         if not self._enc_settings:
             try:
                 await self.get_state(cmd="GetEnc")
             except ReolinkError:
                 pass
 
-        return self.encoding(channel, stream)
+        return self.encoding(channel, stream, sub_channel)
 
-    def encoding(self, channel: int, stream: str = "main") -> str:
-        encoding = self._enc_settings.get(channel, {}).get(f"{stream}Stream", {}).get("vType")
+    def encoding(self, channel: int, stream: str = "main", sub_channel: int | None = None) -> str:
+        encoding = self._enc_settings.get(channel, {}).get(sub_channel, {}).get(f"{stream}Stream", {}).get("vType")
         if encoding is not None:
             return encoding
         if stream == "sub":
@@ -3619,7 +3619,7 @@ class Host:
             except ReolinkError:
                 pass
 
-        encoding = self._enc_settings.get(channel, {}).get(f"{stream}Stream", {}).get("vType")
+        encoding = self._enc_settings.get(channel, {}).get(sub_channel, {}).get(f"{stream}Stream", {}).get("vType")
         if encoding is None and stream == "main" and channel in self._rtsp_mainStream:
             if not check:
                 return self._rtsp_mainStream[channel]
@@ -4236,7 +4236,7 @@ class Host:
                 elif data["cmd"] == "GetEnc":
                     # GetEnc returns incorrect channel for DUO camera
                     # response_channel = data["value"]["Enc"]["channel"]
-                    self._enc_settings[channel] = data["value"]["Enc"]
+                    self._enc_settings.setdefault(channel, {})[None] = data["value"]["Enc"]
                     if "range" in data:
                         self._enc_range[channel] = data["range"]["Enc"]
 
@@ -5240,55 +5240,64 @@ class Host:
         if channel not in self._channels:
             raise InvalidParameterError(f"set_audio: no camera connected to channel '{channel}'")
         await self.get_state(cmd="GetEnc", ch=channel)
-        if channel not in self._enc_settings:
+        if None not in self._enc_settings.get(channel, {}):
             raise NotSupportedError(f"set_audio: Audio on camera {self.camera_name(channel)} is not available")
 
-        body: typings.reolink_json = [{"cmd": "SetEnc", "action": 0, "param": {"Enc": self._enc_settings[channel]}}]
+        body: typings.reolink_json = [{"cmd": "SetEnc", "action": 0, "param": {"Enc": self._enc_settings[channel][None]}}]
         body[0]["param"]["Enc"]["audio"] = 1 if enable else 0
 
         await self.send_setting(body)
 
-    async def set_bit_rate(self, channel: int, value: int, stream: str | None = None) -> None:
+    async def set_bit_rate(self, channel: int, value: int, stream: str | None = None, sub_channel: int | None = None) -> None:
         if channel not in self._channels:
             raise InvalidParameterError(f"set_bit_rate: no camera connected to channel '{channel}'")
-        await self.get_state(cmd="GetEnc", ch=channel)
-        if channel not in self._enc_settings:
-            raise NotSupportedError(f"set_bit_rate: Bit rate on camera {self.camera_name(channel)} is not available")
+        if not self.supported(channel, "bit_rate", sub_channel):
+            raise NotSupportedError(f"set_bit_rate: Bit rate on camera {self.camera_name(channel)} sub channel {sub_channel} is not available")
         if stream is None:
             stream = "main"
 
-        body: typings.reolink_json = [{"cmd": "SetEnc", "action": 0, "param": {"Enc": self._enc_settings[channel]}}]
+        if sub_channel is not None:
+            await self.baichuan.SetEnc(sub_channel=sub_channel, Enc={"channel": channel, f"{stream}Stream": {"bitRate": value}})
+            return
+
+        await self.get_state(cmd="GetEnc", ch=channel)
+
+        body: typings.reolink_json = [{"cmd": "SetEnc", "action": 0, "param": {"Enc": self._enc_settings[channel][None]}}]
         body[0]["param"]["Enc"][f"{stream}Stream"]["bitRate"] = value
 
         await self.send_setting(body)
 
-    async def set_frame_rate(self, channel: int, value: int, stream: str | None = None) -> None:
+    async def set_frame_rate(self, channel: int, value: int, stream: str | None = None, sub_channel: int | None = None) -> None:
         if channel not in self._channels:
             raise InvalidParameterError(f"set_frame_rate: no camera connected to channel '{channel}'")
-        await self.get_state(cmd="GetEnc", ch=channel)
-        if channel not in self._enc_settings:
-            raise NotSupportedError(f"set_frame_rate: Frame rate on camera {self.camera_name(channel)} is not available")
+        if not self.supported(channel, "frame_rate", sub_channel):
+            raise NotSupportedError(f"set_frame_rate: Frame rate on camera {self.camera_name(channel)} sub channel {sub_channel} is not available")
         if stream is None:
             stream = "main"
 
-        body: typings.reolink_json = [{"cmd": "SetEnc", "action": 0, "param": {"Enc": self._enc_settings[channel]}}]
+        if sub_channel is not None:
+            await self.baichuan.SetEnc(sub_channel=sub_channel, Enc={"channel": channel, f"{stream}Stream": {"frameRate": value}})
+            return
+
+        await self.get_state(cmd="GetEnc", ch=channel)
+
+        body: typings.reolink_json = [{"cmd": "SetEnc", "action": 0, "param": {"Enc": self._enc_settings[channel][None]}}]
         body[0]["param"]["Enc"][f"{stream}Stream"]["frameRate"] = value
 
         await self.send_setting(body)
 
-    async def set_encoding(self, channel: int, value: str, stream: str | None = None) -> None:
+    async def set_encoding(self, channel: int, value: str, stream: str | None = None, sub_channel: int | None = None) -> None:
         if channel not in self._channels:
             raise InvalidParameterError(f"set_encoding: no camera connected to channel '{channel}'")
-        await self.get_state(cmd="GetEnc", ch=channel)
-        if channel not in self._enc_settings:
-            raise NotSupportedError(f"set_encoding: Encoding on camera {self.camera_name(channel)} is not available")
+        if not self.supported(channel, "encoding", sub_channel):
+            raise NotSupportedError(f"set_encoding: Encoding on camera {self.camera_name(channel)} sub channel {sub_channel} is not available")
         val_list = [val.value for val in EncodingEnum]
         if value not in val_list:
             raise InvalidParameterError(f"set_encoding: value {value} not in {val_list}")
         if stream is None:
             stream = "main"
 
-        await self.baichuan.SetEnc(channel=channel, stream=stream, encoding=value)
+        await self.baichuan.SetEnc(channel=channel, stream=stream, encoding=value, sub_channel=sub_channel)
 
     async def set_ir_lights(self, channel: int, enable: bool) -> None:
         if channel not in self._channels:
