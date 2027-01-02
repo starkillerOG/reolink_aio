@@ -5,7 +5,6 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 from hashlib import md5
-from itertools import cycle
 from typing import Any, TypeVar, overload
 from xml.etree import ElementTree as XML
 
@@ -72,26 +71,42 @@ def encrypt_baichuan(buf: str | bytes, offset: int) -> bytes:
     return _xor_baichuan(buf, offset)
 
 
+def _build_crc32_table() -> tuple[int, ...]:
+    """Build 256-entry CRC32 lookup table (Poly=0xEDB88320)."""
+    table: list[int] = []
+    for byte in range(256):
+        crc = byte
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xEDB88320
+            else:
+                crc >>= 1
+        table.append(crc)
+    return tuple(table)
+
+
+_CRC32_TABLE = _build_crc32_table()
+
+
+def _xor_udp_baichuan(buf: bytes, offset: int) -> bytes:
+    """XOR a message with the baichuan UDP keystream."""
+    buf_len = len(buf)
+    if buf_len == 0:
+        return b""
+    key = b"".join(((key_byte + offset) & 0xFFFFFFFF).to_bytes(4, "little") for key_byte in UDP_KEY)
+    keystream = (key * (buf_len // len(key) + 1))[:buf_len]
+    result = int.from_bytes(buf, "big") ^ int.from_bytes(keystream, "big")
+    return result.to_bytes(buf_len, "big")
+
+
 def decrypt_udp_baichuan(buf: bytes, offset: int) -> bytes:
     """Decrypt a received message using the baichuan UDP protocol"""
-    # Use cycle to repeat the UDP_KEY indefinetly and XOR with the buffer
-    key_bytes: list[int] = []
-    for key_byte in UDP_KEY:
-        shift_k_byte = (key_byte + offset) & 0xFFFFFFFF  # chop to uint32 size
-        key_bytes.extend(shift_k_byte.to_bytes(4, "little"))
-
-    return bytes(byte ^ k_byte for byte, k_byte in zip(buf, cycle(key_bytes)))
+    return _xor_udp_baichuan(buf, offset)
 
 
 def encrypt_udp_baichuan(buf: str, offset: int) -> bytes:
     """Encrypt a message using the baichuan UDP protocol before sending"""
-    # Use cycle to repeat the UDP_KEY indefinetly and XOR with the buffer
-    key_bytes: list[int] = []
-    for key_byte in UDP_KEY:
-        shift_k_byte = (key_byte + offset) & 0xFFFFFFFF  # chop to uint32 size
-        key_bytes.extend(shift_k_byte.to_bytes(4, "little"))
-
-    return bytes(byte ^ k_byte for byte, k_byte in zip(buf.encode("utf8"), cycle(key_bytes)))
+    return _xor_udp_baichuan(buf.encode("utf8"), offset)
 
 
 def xor_baichuan_v3(buf: bytes, magic: int, version: int, sid: int) -> bytes:
@@ -111,13 +126,9 @@ def calc_crc(data: bytes) -> bytes:
     This is the little endian variant of the Poly=0x04C11DB7
     """
     crc = 0x00
+    table = _CRC32_TABLE
     for byte in data:
-        crc ^= byte
-        for _ in range(8):
-            if crc & 1:
-                crc = (crc >> 1) ^ 0xEDB88320
-            else:
-                crc >>= 1
+        crc = (crc >> 8) ^ table[(crc ^ byte) & 0xFF]
     return crc.to_bytes(4, byteorder="little")
 
 
