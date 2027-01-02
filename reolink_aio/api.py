@@ -2974,6 +2974,40 @@ class Host:
 
         return self._latest_sw_model_version[key]
 
+    async def _check_reolink_ota(self, channel: int | None = None) -> NewSoftwareVersion | None:
+        """Check for new firmware using the Reolink OTA API (as used by the Reolink app), returns None if no new firmware is offered for this device"""
+        if not self.supported(channel, "firmware"):
+            raise NotSupportedError(f"check firmware OTA: not supported by {self.camera_name(channel)}")
+
+        # New firmware is rolled out per device: the OTA API only returns it for the UID of the device itself
+        uid = self.camera_uid(channel).split("_")[0]
+        sw_version = self.camera_sw_version(channel)
+        if UNKNOWN in (uid, sw_version):
+            return None
+
+        request_URL = (
+            "https://apis.reolink.com/v2/device-ota/devices/roms/latests"
+            f"?device_key={parse.quote(uid, safe='')}&build={parse.quote(sw_version, safe='')}&channel=app_cloud_guide_upgrade"
+        )
+        json_data = await self.send_reolink_com(request_URL)
+
+        version = json_data.get("version")
+        if not version:  # up to date, or the firmware version is not known by the OTA API
+            return None
+
+        now = time_now()
+        newest_sw_version: NewSoftwareVersion | None = None
+        for file_info in json_data.get("files", []):
+            if file_info.get("type") != "full" or not file_info.get("url"):
+                continue
+            new_sw_version = NewSoftwareVersion(file_info.get("ver") or version, download_url=file_info["url"], release_notes=json_data.get("changelog", ""), last_check=now)
+            if newest_sw_version is None or new_sw_version > newest_sw_version:
+                newest_sw_version = new_sw_version
+
+        if newest_sw_version is None:
+            _LOGGER.debug("Reolink OTA API offers firmware %s for %s without a full firmware file", version, self.camera_name(channel))
+        return newest_sw_version
+
     async def check_new_firmware(self, ch_list: list[None | int] | None = None) -> dict[None | int, Literal[False] | NewSoftwareVersion | str]:
         """check for new firmware using camera API, returns False if no new firmware available."""
         new_firmware = 0
@@ -3024,7 +3058,7 @@ class Host:
             except asyncio.TimeoutError:
                 _LOGGER.debug("Host %s: Timeout waiting on CheckFirmware API cmd", self._host)
 
-        # check latest available firmware version online
+        # check latest available firmware version online from the Reolink Download Center
         for ch in ch_list:
             self._latest_sw_version[ch] = False
         for ch in ch_list:
@@ -3043,6 +3077,28 @@ class Host:
             except ReolinkError as err:
                 _LOGGER.debug(err)
                 break
+
+        # check latest available firmware version online from the OTA API
+        for ch in ch_list:
+            if not self.supported(ch, "firmware"):
+                continue
+            try:
+                ota_sw_version = await self._check_reolink_ota(ch)
+            except (NotSupportedError, UnexpectedDataError) as err:
+                _LOGGER.debug(err)
+                continue
+            except ApiError as err:
+                if err.rspCode == 429:
+                    _LOGGER.warning(err)
+                else:
+                    _LOGGER.debug(err)
+                break
+            except ReolinkError as err:
+                _LOGGER.debug(err)
+                break
+            latest_sw_version = self._latest_sw_version[ch]
+            if ota_sw_version is not None and (not isinstance(latest_sw_version, NewSoftwareVersion) or ota_sw_version > latest_sw_version):
+                self._latest_sw_version[ch] = ota_sw_version
 
         # compare software versions
         for ch in ch_list:
@@ -3152,7 +3208,7 @@ class Host:
                     ) from err
                 raise err
 
-            # Download firmware file from Reolink Download Center
+            # Download firmware file from the Reolink Download Center (.zip) or the Reolink OTA API (.pak or .paks)
             try:
                 response = await self.send_reolink_com(new_version.download_url, expected_response_type="application/octet-stream")
             except ApiError as err:
@@ -3163,12 +3219,17 @@ class Host:
                         translation_key="firmware_rate_limit",
                     ) from err
                 raise err
-            with ZipFile(BytesIO(await response.read()), "r") as zip_file:
-                for info in zip_file.infolist():
-                    if info.filename.endswith(".pak") or info.filename.endswith(".paks"):
-                        firmware_pak = zip_file.read(info)
-                        firmware_name = basename(info.filename)
-                        break
+            download_name = basename(parse.unquote(parse.urlsplit(new_version.download_url).path))
+            if download_name.endswith((".pak", ".paks")):
+                firmware_pak = await response.read()
+                firmware_name = download_name
+            else:
+                with ZipFile(BytesIO(await response.read()), "r") as zip_file:
+                    for info in zip_file.infolist():
+                        if info.filename.endswith(".pak") or info.filename.endswith(".paks"):
+                            firmware_pak = zip_file.read(info)
+                            firmware_name = basename(info.filename)
+                            break
             response.release()
 
             _LOGGER.debug("Downloaded firmware for %s: %s", self.camera_name(channel), firmware_name)
